@@ -1,5 +1,6 @@
 <script lang="ts">
   import { T, tile, token, variantAt, setArt, KIND_LOOK } from "../lib/tiles";
+  import { propFor, fxFor } from "../scene/lexicon";
 
   // The picture map: where you are and what's going on, without reading. `data` comes from the
   // host (the `tilemap` command, or the table snapshot for players).
@@ -26,6 +27,23 @@
     return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`;
   };
   const labels = $derived(Object.entries(data?.labels ?? {}) as [string, [number, number]][]);
+
+  // Props and this reply's effects draw as small icons on their tiles.
+  const PROP_ICON: Record<string, string> = {
+    table: "🍽", chair: "🪑", bench: "🪑", bed: "🛏", barrel: "🛢", crate: "📦", statue: "🗿", altar: "🛐", fire: "🔥", torch: "🔥",
+    lamp: "💡", candle: "🕯", fountain: "⛲", well: "🪣", throne: "👑", console: "🖥", screen: "📺", hologram: "💠", car: "🚗",
+    cart: "🛒", boat: "⛵", tent: "⛺", sign: "🪧", bones: "💀", cage: "⛓", anvil: "⚒", cauldron: "⚗", bush: "🌿", banner: "🚩",
+    pipe: "🔧", tank: "🧪", portal: "🌀", counter: "🏪", cannon: "💣", debris: "🔩", vase: "🏺", rug: "🟥", stairs: "🪜",
+    bookcase: "📚", stalagmite: "⛰", log: "🪵", tree: "🌳", pine: "🌲", palm: "🌴", deadtree: "🥀", jungletree: "🌴", mushroom: "🍄",
+    rock: "🪨", crystal: "💎", coral: "🪸", kelp: "🌿", pillar: "🏛", grave: "🪦", fence: "🚧", hedge: "🌳", machine: "⚙",
+    flower: "🌸", rubble: "🧱", ruin: "🏚", wall: "🧱", building: "🏠", tower: "🏢", door: "🚪", bridge: "🌉", glass: "🪟",
+  };
+  const FX_ICON: Record<string, string> = {
+    explosion: "💥", fire: "🔥", smoke: "💨", magic: "✨", lightning: "⚡", portal: "🌀", heal: "💚", blood: "🩸", sparks: "✨",
+    splash: "💦", quake: "💢", flash: "💫", darkness: "🌑", light: "🌟", ice: "❄", poison: "☠",
+  };
+  const onTiles = $derived(((data?.props ?? []) as { kind: string; x: number; y: number }[]).map((p) => ({ ...p, icon: PROP_ICON[propFor(p.kind).kind] ?? "◆" })));
+  const effects = $derived(((data?.fx ?? []) as { kind: string; x: number; y: number }[]).map((f) => ({ ...f, icon: FX_ICON[fxFor(f.kind)] ?? "✨" })));
 
   function findMe() {
     const h = heroes.length ? heroes : tokens;
@@ -74,6 +92,13 @@
       c.fillStyle = col;
       c.fillText(t, x, y);
     };
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    c.font = `${Math.round(s * 0.62)}px system-ui, sans-serif`;
+    for (const p of onTiles) c.fillText(p.icon, ox + (p.x + 0.5) * s, oy + (p.y + 0.55) * s);
+    c.font = `${Math.round(s * 0.95)}px system-ui, sans-serif`;
+    for (const f of effects) c.fillText(f.icon, ox + (f.x + 0.5) * s, oy + (f.y + 0.5) * s);
+    c.textBaseline = "alphabetic";
     for (const [t, [x, y]] of labels) text(t, ox + (x + 0.5) * s, oy + (y + 0.5) * s, Math.max(11, 18 * zoom), "#fff7d6");
     for (const [name, t] of tokens) {
       const X = ox + t.x * s, Y = oy + t.y * s;
@@ -134,6 +159,7 @@
     <div class="tm-banner">
       <div class="tm-place">📍 {data.name || "Somewhere…"}</div>
       {#if data.now}<div class="tm-now">{data.now}</div>{/if}
+      {#if data.setting || data.mood}<div class="small tm-feel">{#if data.setting}🌍 {data.setting}{/if}{#if data.setting && data.mood} · {/if}{#if data.mood}🎭 {data.mood}{/if}</div>{/if}
       {#if artCount < 28}<div class="small" style="opacity:.75">🎨 The art model is drawing this world's tiles ({artCount} of 28)…</div>{/if}
     </div>
     <div class="tm-view" bind:this={box}>
@@ -156,7 +182,7 @@
     {#if tokens.length}
       <div class="tm-who">
         {#each tokens as [name, t]}
-          <button class="ghost small" style:border-color={KIND_LOOK[t.kind]?.col} onclick={() => lookAt(t)} title={KIND_LOOK[t.kind]?.word}>
+          <button class="ghost small" style:border-color={KIND_LOOK[t.kind]?.col} onclick={() => lookAt(t)} title={t.look || KIND_LOOK[t.kind]?.word}>
             {KIND_LOOK[t.kind]?.icon ?? "•"} {name}
           </button>
         {/each}
@@ -170,6 +196,7 @@
   .tm-banner { padding: 0.6rem 0.9rem; border-radius: 10px; background: linear-gradient(90deg, #1e293b, #334155); color: #fff; }
   .tm-place { font-size: 1.35rem; font-weight: 800; }
   .tm-now { font-size: 1.05rem; opacity: 0.92; margin-top: 0.15rem; }
+  .tm-feel { opacity: 0.75; margin-top: 0.15rem; text-transform: capitalize; }
   .tm-view { position: relative; flex: 1; min-height: 320px; border-radius: 10px; overflow: hidden; background: #07070b; }
   .tm-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; image-rendering: pixelated; }
   .tm-tools { position: absolute; right: 0.5rem; top: 0.5rem; display: flex; flex-direction: column; gap: 0.3rem; }

@@ -14,6 +14,7 @@
   import Activity from "./Activity.svelte";
   import Sound from "./Sound.svelte";
   import Voices from "./Voices.svelte";
+  import SceneTV, { sceneOn, rememberScene } from "./SceneTV.svelte";
 
   let { cfg, save, go } = $props();
 
@@ -37,6 +38,10 @@
   let gmChat = $state(false);
   // On a narrow screen the side panel is a full-screen sheet, opened from the composer.
   let sideOpen = $state(false);
+  // The Scene: the picture map in 3-D, as a "TV" above the story. Remembered between visits.
+  let tv = $state(sceneOn());
+  let sceneData = $state<any>(null);
+  let box = $state<HTMLTextAreaElement>();
 
   const MODES = [["do", "> Do"], ["say", '" Say'], ["story", "~ Story"], ["ooc", "? OOC"]];
   // Out of character: the GM answers plainly and the story stays exactly where it was. These fill
@@ -151,6 +156,36 @@
     info.saves = o.counts["Saves"];
   }
 
+  const wantScene = $derived(tv || side === "scene");
+  const loadScene = async () => (sceneData = await call("tilemap").catch(() => null));
+  $effect(() => {
+    if (wantScene) loadScene();
+  });
+  function showTV(on: boolean) {
+    tv = on;
+    rememberScene(on);
+    if (on) sideOpen = false;
+  }
+  /** The latest thing the GM said in the story, for the Scene's captions. */
+  const lastGm = $derived([...entries].reverse().find((e) => e.role === "assistant" && !e.ooc && !e.private)?.text ?? "");
+
+  /** "Talk"/"Attack"… tapped in the Scene: put it in the box, ready to read and send. */
+  async function fromScene(text: string) {
+    let t = text.trim();
+    if (t.startsWith('"')) {
+      mode = "say";
+      t = t.replace(/^"+|"+$/g, "");
+    } else {
+      mode = "do";
+      t = t.replace(/^>\s*/, "");
+    }
+    input = t;
+    sideOpen = false;
+    await tick();
+    box?.focus();
+    box?.setSelectionRange(input.length, input.length);
+  }
+
   async function copyGame() {
     await writeText(await call<string>("export_all"));
     toast("Copied the whole game. Paste it into a new chat on claude.ai.");
@@ -176,6 +211,7 @@
         if (kind === "system" && String(data).includes("\n")) entries.push({ idx: -entries.length - 1, role: "assistant", text: "```\n" + data + "\n```" });
         else toast(data);
       } else if (kind === "memory") memoryLine = data;
+      else if (kind === "tilemap" && wantScene) loadScene();
     });
     const b = onTable(async () => (table = await call("table_state")));
     return () => {
@@ -199,6 +235,7 @@
 
 <div class="play">
   <div class="story">
+    {#if tv}<SceneTV data={sceneData} me={hostPlays ?? ""} onAct={fromScene} entryText={lastGm} close={() => showTV(false)} />{/if}
     <div class="log" bind:this={log}>
       <div class="log-inner">
         {#if start > 0}<button class="ghost" onclick={older}>⬆ Show older</button>{/if}
@@ -236,7 +273,8 @@
           <button class="ghost small" disabled={busy || !entries.length} title="Discard the GM's last reply and get a new one. Checks stand." onclick={() => send("/retry")}>↻ Retry</button>
           <button class="ghost small" disabled={busy || !entries.length} title="Remove your last message and the GM's reply" onclick={() => send("/undo")}>↺ Undo</button>
           <button class="ghost small" disabled={busy} onclick={() => send("/continue")}>Continue</button>
-          <button class="ghost small" disabled={busy} onclick={() => send("/scene")}>Scene</button>
+          <button class="ghost small" disabled={busy} title="Ask the GM to set the scene again" onclick={() => send("/scene")}>Scene</button>
+          <button class="ghost small" class:on={tv} aria-pressed={tv} title="Show the story in 3-D above the log" onclick={() => showTV(!tv)}>🎬 3-D</button>
           <button class="ghost small" disabled={busy} onclick={() => send("/save")}>💾 /save</button>
           <button class="ghost small" onclick={() => go("party")}>👥 Party</button>
           <button class="ghost small" onclick={() => go("host:scribe")}>✏ Scribe</button>
@@ -259,7 +297,7 @@
           </div>
         {/if}
         <div class="send-row">
-          <textarea rows="2" bind:value={input} onkeydown={keydown} placeholder={mode === "ooc" ? "Ask out of character: confirm, more detail, no retcons" : 'What do you do?   > act   "speak"   ~ narrate   ? ask   /help'} aria-label="Your action"></textarea>
+          <textarea rows="2" bind:this={box} bind:value={input} onkeydown={keydown} placeholder={mode === "ooc" ? "Ask out of character: confirm, more detail, no retcons" : 'What do you do?   > act   "speak"   ~ narrate   ? ask   /help'} aria-label="Your action"></textarea>
           <button class="primary narrow-only" disabled={!input.trim()} onclick={() => send()}>Send</button>
         </div>
         <div class="row small muted">
@@ -286,7 +324,7 @@
   <aside class="side" class:open={sideOpen}>
     <div class="side-tabs">
       <button class="tab narrow-only" style="flex:none" aria-label="Back to the story" onclick={() => (sideOpen = false)}>← Story</button>
-      {#each [["status", "Status"], ["map", "🗺"], ["music", "🎵"], ["pics", "🖼"], ["voices", "💬"]] as [id, name]}
+      {#each [["status", "Status"], ["map", "🗺"], ["scene", "🎬"], ["music", "🎵"], ["pics", "🖼"], ["voices", "💬"]] as [id, name]}
         <button class="tab" class:on={side === id} aria-label={id} onclick={() => { side = id; loadSide(); }}>{name}</button>
       {/each}
     </div>
@@ -299,6 +337,15 @@
       {:else if side === "map"}
         <div style="height:60vh;display:flex;flex-direction:column"><MapTab /></div>
         <Maps list={maps} />
+      {:else if side === "scene"}
+        {#if tv}
+          <p class="small muted">The Scene is showing above the story.</p>
+          <button onclick={() => showTV(false)}>Hide it</button>
+        {:else}
+          <div style="height:60vh;display:flex;flex-direction:column"><SceneTV fill data={sceneData} me={hostPlays ?? ""} onAct={fromScene} entryText={lastGm} /></div>
+          <button onclick={() => showTV(true)}>🎬 Show it above the story</button>
+          <p class="small muted">Walk with WASD and the mouse (or drag and the stick on a phone). Look at someone and tap Talk or Attack to put it in your box.</p>
+        {/if}
       {:else if side === "music"}
         <Sound {cfg} />
         {#if !tracks.length}<p class="small muted">The GM's tracks appear here once it composes some.</p>{/if}

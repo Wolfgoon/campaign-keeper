@@ -747,3 +747,185 @@ fn the_web_page_speaks_the_hosts_protocol() {
     let n: u32 = line.split('=').nth(1).unwrap().trim().trim_end_matches(';').trim().parse().unwrap();
     assert_eq!(n, PROTOCOL, "web.ts speaks {n} but the host speaks {PROTOCOL}: browser players would be refused");
 }
+
+/// The scripted story `live_scene_table` plays: map keeper commands, one reply per entry.
+const LIVE_TURNS: [&str; 11] = [
+    "new grass Millbrook\nsetting medieval fantasy village\nmood cheerful\ntime day\nweather clear\nfill 0 0 64 6 forest\nfill 0 58 64 6 forest\nline 0 32 63 32 road\nline 40 0 40 63 water\nput 40 32 bridge\nfill 22 22 6 5 building\nput 24 27 door\nfill 30 36 5 4 building\nput 32 35 door\nfill 10 40 10 8 farm\ncircle 52 20 4 water\nfill 50 40 8 8 rock\nlabel 24 20 The Rusty Flagon\nlabel 40 30 Old Bridge\ntoken hero 28 32 Wren\ntoken hero 27 33 Brann\ntoken npc 25 28 Old Tom\ntoken quest 46 32 Bridge Toll\nnow Wren and Brann arrive in Millbrook at midday.",
+    "move 25 29 Wren\nact talk Old Tom -> Wren\nact talk Wren -> Old Tom\nnow Old Tom warns them about bandits at the bridge.",
+    "time dusk\nmove 37 32 Wren\nmove 36 33 Brann\ntoken enemy 42 32 Bandit Chief\ntoken enemy 43 31 Bandit\nact talk Bandit Chief -> Wren\nnow Bandits block the bridge as the sun sets.",
+    "weather rain\nact attack Brann -> Bandit\nact cast Wren -> Bandit Chief\nact hurt Bandit Chief\nact fall Bandit\nnow A fight breaks out on the bridge in the rain.",
+    "time night\nweather fog\nnew void The Sunken Crypt\nfill 20 20 24 16 floor\nline 20 20 43 20 wall\nline 20 35 43 35 wall\nline 20 20 20 35 wall\nline 43 20 43 35 wall\nput 31 35 door\nfill 28 26 8 1 wall\ntoken hero 31 33 Wren\ntoken hero 32 33 Brann\ntoken chest 25 23 Old Chest\ntoken monster 38 23 Crypt Wight\nlook Crypt Wight gaunt pale corpse with burning blue eyes\nmood eerie\nprop candle 22 22\nprop bones 40 33\nprop altar 31 22\nprop grave 36 27\nnow Fleeing the storm, they slip into an old crypt.",
+    "act flee Crypt Wight\nact open Brann -> Old Chest\nmove 26 24 Brann\nnow Brann opens the old chest as the wight retreats.",
+    // Through a portal into another genre entirely: a starship bridge under attack.
+    "new void Bridge of the Valiant\nsetting sci-fi starship\nmood tense\ntime night\nweather clear\nfill 14 16 36 26 metal\nline 14 16 49 16 hull\nline 14 41 49 41 hull\nline 14 16 14 41 hull\nline 49 16 49 41 hull\nline 20 16 43 16 glass\nfill 0 0 64 14 space\nput 31 41 door\nfill 46 30 3 8 machine\nprop screen 31 17\nprop console 22 21\nprop console 40 21\nprop chair 31 26\nprop hologram 31 31\nprop pipe 15 30\nprop tank 47 39\nprop crate 18 38\nlabel 27 14 Main Viewscreen\ntoken hero 30 38 Wren\ntoken hero 32 38 Brann\ntoken npc 31 25 Captain Reyes\nlook Captain Reyes stern woman in a blue captain's uniform\ntoken droid 36 23 ARC-7\nlook ARC-7 slim white android with a glowing blue visor\nact appear Wren\nact appear Brann\nact talk Captain Reyes -> Wren : Who are you? Never mind. Shields are failing!\nnow The chest was a portal: Wren and Brann land on a starship bridge mid-battle.",
+    "fx explosion 40 21\nfx sparks 22 21\nfx quake 31 28\nunprop 40 21\nprop debris 40 21\ntoken robot 44 34 Boarding Drone\nlook Boarding Drone black spider-legged drone with a red eye\nact shoot ARC-7 -> Boarding Drone\nact shout Captain Reyes : Brace for impact!\nact hurt Captain Reyes\nact cast Wren -> Boarding Drone\nact explode Boarding Drone\nremove Boarding Drone\nact celebrate Brann : Ha! Metal men bleed too\nnow A console explodes and Wren blasts a boarding drone apart.",
+    // A cyberpunk alley at night in the rain.
+    "new asphalt Neon Alley\nsetting cyberpunk megacity\ntime night\nweather rain\nmood tense\nfill 0 0 14 64 tower\nfill 50 0 14 64 tower\nfill 14 0 4 64 concrete\nfill 46 0 4 64 concrete\nprop sign 18 10\nprop screen 45 14\nprop debris 20 30\nprop crate 44 33\nprop lamp 18 40\nprop lamp 45 40\nprop pipe 47 22\nprop car 40 50\ntoken hero 29 52 Wren\ntoken hero 31 52 Brann\ntoken vehicle 34 44 Hover-cab\nlook Hover-cab yellow flying taxi with neon underglow\ntoken enemy 26 32 Enforcer\nlook Enforcer gang thug with a chrome arm and red mohawk\ntoken enemy 36 32 Razor\nlook Razor cyborg woman with blade fingers\nact shout Enforcer -> Wren : Nowhere to run, choom\nact sneak Razor -> Brann\nfx lightning 32 20\nnow Another jump: gang enforcers corner them in a rainy neon alley.",
+    // Under the sea.
+    "new seabed Sunken Reef\nsetting underwater coral reef\nmood mysterious\ntime day\nweather clear\nfill 0 0 64 10 deep\ncircle 20 30 6 coral\ncircle 44 24 5 coral\nfill 28 40 10 6 ruins\nprop kelp 12 20\nprop kelp 14 44\nprop kelp 50 40\nprop coral 30 18\nprop statue 33 42\nprop boat 50 12\nprop bones 40 48\nprop chest 35 44\ntoken hero 30 52 Wren\ntoken hero 32 52 Brann\ntoken animal 40 34 Old Shellback\nlook Old Shellback enormous sea turtle with barnacles\ntoken monster 22 22 The Deep One\nlook The Deep One giant purple octopus with glowing eyes\nact move Old Shellback -> Wren\nact give Old Shellback -> Wren : Breathe, little ones. The pearl is yours.\nfx splash 30 50\nnow They float above a sunken reef where a giant turtle greets them.",
+    // A haunted manor with a ghost.
+    "new void Blackwood Manor Hall\nsetting haunted victorian manor\nmood eerie\ntime night\nweather storm\nfill 12 12 40 32 planks\nline 12 12 51 12 wall\nline 12 43 51 43 wall\nline 12 12 12 43 wall\nline 51 12 51 43 wall\nfill 24 18 16 8 carpet\nput 32 43 door\nline 20 12 24 12 glass\nprop stairs 32 14\nprop candle 18 16\nprop candle 46 16\nprop bookcase 13 26\nprop bookcase 13 30\nprop table 32 30\nprop chair 30 30\nprop chair 34 30\nprop vase 49 40\nprop rug 32 36\nprop banner 40 13\ntoken hero 31 41 Wren\ntoken hero 33 41 Brann\ntoken ghost 32 16 The Bride\nlook The Bride pale translucent woman in a torn wedding dress\nact talk The Bride -> Wren : You came back... after all these years\nact grieve The Bride\nact defend Brann\nfx darkness 32 16\nfx lightning 22 12\nnow A ghostly bride drifts down the stairs and calls to Wren.",
+];
+
+/// The scripted story is real map keeper output: every line of it applies.
+#[test]
+fn the_live_story_applies_cleanly() {
+    let w = world(true, true);
+    let dir = w.st.lock().unwrap().dir.clone().unwrap();
+    for (i, t) in LIVE_TURNS.iter().enumerate() {
+        let (n, errs) = crate::tilemap::apply(&dir, t).unwrap();
+        assert!(n > 0 && errs.is_empty(), "turn {i}: {errs:?}");
+    }
+    // Looping back to the start resets the world kind too.
+    crate::tilemap::apply(&dir, LIVE_TURNS[0]).unwrap();
+    assert_eq!(crate::tilemap::current(&dir).unwrap().setting, "medieval fantasy village");
+}
+
+/// Not a regular test: a live table for trying the Scene view in a real browser against the real
+/// host and the real built page (`npm run build` first). Run with
+/// `CK_LIVE_SECS=600 cargo test --lib live_scene_table -- --ignored --nocapture`; it prints the
+/// web address and join code, writes them to `$CK_LIVE_INFO` if set, and plays a scripted story
+/// (map keeper commands plus the GM's text) every `CK_LIVE_GAP` seconds (20). Optional:
+/// `CK_LIVE_DELAY` seconds before the first turn, `CK_LIVE_ART` a folder of tile PNGs to use as
+/// the campaign's art, `CK_LIVE_LOOP` to keep replaying the story.
+#[test]
+#[ignore]
+fn live_scene_table() {
+    // Real browsers: give them the app's own three minutes of silence, not the tests' two seconds.
+    TEST_QUIET_MS.store(180_000, std::sync::atomic::Ordering::Relaxed);
+    let w = world(true, true);
+    let dir = w.st.lock().unwrap().dir.clone().unwrap();
+    // Optional stand-in art (a folder of <name>.png), so the scene isn't flat colours before the art model runs.
+    if let Ok(art) = std::env::var("CK_LIVE_ART") {
+        let to = crate::campaign::keeper(&dir).join("tileset");
+        std::fs::create_dir_all(&to).unwrap();
+        for e in std::fs::read_dir(art).unwrap().flatten() {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+    let gap: u64 = std::env::var("CK_LIVE_GAP").ok().and_then(|s| s.parse().ok()).unwrap_or(20);
+    let story = [
+        "The road bends past the last of the trees and Millbrook opens up below you: thatched roofs, a mill wheel turning, and the smell of bread from the Rusty Flagon. Wren shades her eyes against the noon sun. Brann just grunts and checks his axe.",
+        "Old Tom leans on the inn's doorframe and beckons you over. \"You'll be wanting the east road? Don't. Bandits took the old bridge three nights back. They charge a toll in blood.\" Wren thanks him and asks how many. \"Enough,\" he says.",
+        "By the time you reach the river the sun is going down red. Two figures step out onto the bridge, and the bigger one raises a hand. \"That's far enough. The toll is everything you're carrying.\"",
+        "The first drops of rain hit the planks as Brann charges. His axe catches the smaller bandit across the shield and sends him sprawling. Wren's spell cracks blue-white into the Bandit Chief, who staggers back, clutching his arm.",
+        "The storm breaks in earnest. Soaked and bleeding, you leave the bandits groaning on the bridge and run for the only shelter in sight: a stone stair leading down into an old crypt. Inside, the air is still and cold. Something moves at the far end of the hall.",
+        "The pale thing at the end of the hall hisses at your torchlight and drifts back into the dark. Brann doesn't wait for it to change its mind. He kneels by the old chest and forces the lid.",
+        "There is no gold inside. There is light: a whirling violet hole that pulls you both in. You land hard on a metal deck. Alarms. Stars wheel past a huge window. A woman in a blue uniform spins round. \"Who are you? Never mind. Shields are failing!\" A slim white android at her side tilts its head at you.",
+        "The deck lurches. A console bursts into sparks and fire. Something black and many-legged scuttles out of a vent: a boarding drone. ARC-7 fires, the captain yells to brace, and Wren's spell turns the drone into a shower of scrap. Brann laughs. \"Ha! Metal men bleed too.\"",
+        "Another flash. Rain. Neon. You stand in a city alley between towers that vanish into the clouds, a yellow hover-cab humming beside you. Two figures step out of the steam: a thug with a chrome arm, and a woman whose fingers end in blades. \"Nowhere to run, choom.\"",
+        "The world turns blue and silent. You float above a sunken reef, coral glowing around an old statue and a broken boat. An enormous turtle glides up to Wren and speaks into her mind: \"Breathe, little ones. The pearl is yours.\" Something purple stirs in the coral behind it.",
+        "Dry boards under your feet, thunder outside. A grand hall, dust on every candle. On the stairs a pale woman in a torn wedding dress drifts down toward Wren. \"You came back... after all these years.\" She weeps, and the candles go out one by one. Brann raises his shield.",
+    ];
+    let secs: u64 = std::env::var("CK_LIVE_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
+    let info = json!({ "url": format!("http://127.0.0.1:{}", w.t.web_port.unwrap()), "code": w.t.code });
+    println!("LIVE {info}");
+    if let Ok(p) = std::env::var("CK_LIVE_INFO") {
+        std::fs::write(p, info.to_string()).unwrap();
+    }
+    // Time for a browser to join before the story starts.
+    let delay: u64 = std::env::var("CK_LIVE_DELAY").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    std::thread::sleep(Duration::from_secs(delay));
+    let end = Instant::now() + Duration::from_secs(secs);
+    // CK_LIVE_AI=<folder of live_ai_scenes output>: replay what the REAL helper model drew for each
+    // genre (its map, looks, props, acts and fx exactly as saved) with the GM reply it was drawing.
+    if let Ok(ai) = std::env::var("CK_LIVE_AI") {
+        let order = ["fantasy_tavern_brawl", "starship_bridge_attack", "cyberpunk_chase", "pirate_boarding", "underwater_temple", "haunted_asylum", "western_showdown", "noir_detective_office"];
+        let scenes: Vec<Value> = order.iter().filter_map(|n| std::fs::read_to_string(PathBuf::from(&ai).join(format!("{n}.json"))).ok()).filter_map(|s| serde_json::from_str(&s).ok()).collect();
+        assert!(!scenes.is_empty(), "no scenes in {ai}");
+        let mut i = 0;
+        while Instant::now() < end {
+            if i < scenes.len() || std::env::var("CK_LIVE_LOOP").is_ok() {
+                let s = &scenes[i % scenes.len()];
+                let area: crate::tilemap::Area = serde_json::from_value(s["view"].clone()).unwrap();
+                crate::tilemap::put(&dir, &area).unwrap();
+                println!("ai scene {i}: {} ({})", s["genre"], area.setting);
+                let mut st = w.st.lock().unwrap();
+                st.session.entries.push(Entry::text("user", s["player"].as_str().unwrap_or("")));
+                st.session.entries.push(Entry::text("assistant", s["gm"].as_str().unwrap_or("")));
+                drop(st);
+                sync(&w.st, &w.t);
+                i += 1;
+            }
+            std::thread::sleep(Duration::from_secs(gap));
+        }
+        return;
+    }
+    let mut i = 0;
+    while Instant::now() < end {
+        if i < LIVE_TURNS.len() || std::env::var("CK_LIVE_LOOP").is_ok() {
+            let (n, errs) = crate::tilemap::apply(&dir, LIVE_TURNS[i % LIVE_TURNS.len()]).unwrap();
+            println!("turn {i}: {n} commands, errors {errs:?}");
+            w.st.lock().unwrap().session.entries.push(Entry::text("assistant", story[i % story.len()]));
+            sync(&w.st, &w.t);
+            i += 1;
+        }
+        std::thread::sleep(Duration::from_secs(gap));
+    }
+}
+
+/// Not a regular test: the REAL helper model (whatever the app's settings pick) keeps the map for
+/// eight hand-written GM replies in different genres, each in a fresh campaign, so we can see how
+/// well the map keeper prompt works. It spends a little of the user's model budget. Run with
+/// `cargo test --lib live_ai_scenes -- --ignored --nocapture`; each result (the view JSON plus what
+/// applied and what failed) goes to `$CK_AI_OUT` (default: a temp folder, printed).
+#[test]
+#[ignore]
+fn live_ai_scenes() {
+    let cfg = crate::config::Config::load();
+    let out = std::env::var("CK_AI_OUT").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir().join(format!("ck-ai-scenes-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&out).unwrap();
+    println!("engine {} helper {:?}; writing to {}", cfg.engine, cfg.helper_model, out.display());
+    let scenes: [(&str, &str, &str); 8] = [
+        ("fantasy_tavern_brawl", "I throw my ale in the half-orc's face.",
+         "The Prancing Stag goes silent. Ale drips from Grukk's tusks. The half-orc rises, knocking his stool over, and the whole common room scatters: the bard dives behind the bar, Mistress Hale yells \"Not again!\" from behind her counter, and two dwarves at the hearth table grab their mugs and cheer. Grukk swings a meaty fist at you, Kael. Your friend Lyra, the elf ranger, is already on her feet by the fireplace with a chair raised. Candles gutter on the long tables. Somewhere a dog starts barking."),
+        ("starship_bridge_attack", "Raise the shields and return fire!",
+         "\"Shields at forty percent!\" Ensign Tamsin shouts from the tactical console as the bridge of the ISS Meridian shudders. Through the great forward viewport you can see the pirate frigate wheeling for another pass, its guns flashing red. Captain Okoro, you grip the arms of your command chair. To your left, the ship's android XO, Vesper, calmly reroutes power, her silver face lit by holographic readouts. A panel at the engineering station bursts in a shower of sparks and smoke fills the back of the bridge. The second volley of your own railguns hammers into the frigate's flank."),
+        ("noir_detective_office", "I pour two glasses of rye and ask her who sent her.",
+         "Rain streaks the window of your office, the neon sign of the pawnshop across the street bleeding red through the blinds. It's past midnight. You pour the rye. The dame in the green coat, Vivian Marlowe, takes the glass but doesn't drink. \"Nobody sent me, Mr. Shaw. My brother is dead and the cops say he jumped.\" She slides a photograph across your desk, past the overflowing ashtray and the cold coffee. Behind her the filing cabinet drawer still hangs open from this afternoon. Out in the hallway a floorboard creaks: someone is listening at your door."),
+        ("cyberpunk_chase", "I jack into the bike's autopilot and floor it.",
+         "Your motorbike screams down the flooded freeway under a sky of holographic ads, Kira. Behind you two Arasaka hunter drones swoop low, searchlights sweeping the rain. A corporate armored van rams through the traffic, and a chromed street samurai named Hex leans out of its window with a smart rifle. Bullets spark off the concrete barrier. Ahead, the off-ramp drops into the neon market of Kowloon Stack, crowded with noodle stalls and vending machines. Your fixer, Mama Juno, crackles in your ear: \"Take the ramp, choom, or you're scrap!\""),
+        ("pirate_boarding", "Swing across on the rigging and go for their captain!",
+         "Grappling hooks bite into the rail of the Sea Wraith as your crew of the Crimson Gull roars. You swing across on a rope, Captain Mara, and land on her deck among barrels and coiled ropes. Cannon smoke rolls over both ships. Their captain, One-Eyed Silas, a scarred brute in a red coat with a pistol in each hand, bellows \"Cut them down!\" His parrot screeches from the mast. Your bosun, Big Ned, is right behind you with a boarding axe. A powder keg near the mainmast has caught fire."),
+        ("underwater_temple", "We swim through the coral arch into the temple.",
+         "Beyond the coral arch the sunken temple of Thal'Quor rises from the sea floor, its marble columns furred with sea anemones. Shafts of pale light fall through the water. Schools of silver fish part around you, Nerissa, and your companion Doran clutches his rebreather charm. At the temple steps a merfolk guardian with a coral trident blocks your way. \"The Drowned King sleeps. Turn back, surface-dwellers.\" Behind the guardian, something huge stirs in the dark of the inner sanctum: a vast eel with glowing eyes."),
+        ("haunted_asylum", "I shine my flashlight down the corridor and call out.",
+         "Your flashlight beam catches peeling paint and an overturned wheelchair in the east ward of Ravenhill Asylum. The beds are rusted, straps still dangling. Your partner Eli whispers that the EMF meter is going crazy. Then the beam finds her: a little girl in a white hospital gown standing at the end of the corridor, translucent, her feet not touching the floor. \"You shouldn't have come back, doctor,\" she says, and every door on the ward slams at once. The temperature plummets and your breath fogs. Somewhere behind you, a gurney rolls on its own."),
+        ("western_showdown", "I step into the street and tell Black Jack to draw.",
+         "High noon in Dry Gulch. The dusty main street empties: the undertaker pulls his shutters, a tumbleweed rolls past the water trough, and faces crowd the saloon windows. Black Jack Ketchum, in his long black duster, steps off the boardwalk forty paces away, hand hovering over his revolver. Sheriff Cobb, old and shaking, watches from the jailhouse porch. The church bell starts to ring twelve. You, Ellie Rose, settle your hat. On the last stroke he draws. Your gun barks first. Black Jack spins and falls in the dust."),
+    ];
+    let mut summary = Vec::new();
+    for (genre, player, gm) in scenes {
+        let d = std::env::temp_dir().join(format!("ck-ai-{genre}-{}", uuid::Uuid::new_v4())).join("c");
+        crate::campaign::create(&d, "AI Scenes").unwrap();
+        let started = Instant::now();
+        let line = match crate::tilemap::update(&cfg, &d, player, gm) {
+            Ok((n, errors)) => {
+                let mut v = crate::tilemap::view(&d);
+                if let Some(o) = v.as_object_mut() {
+                    o.remove("art");
+                }
+                let len = |k: &str| v[k].as_array().map_or(0, |a| a.len());
+                let tokens = v["tokens"].as_object().map_or(0, |t| t.len());
+                let looks = v["tokens"].as_object().map_or(0, |t| t.values().filter(|t| t.get("look").is_some()).count());
+                let lines = v["acts"].as_array().map_or(0, |a| a.iter().filter(|a| a.get("line").is_some()).count());
+                let s = format!(
+                    "{genre}: {n} applied, {} errors, setting {:?}, mood {:?}, time {} weather {}, {} props, {looks}/{tokens} tokens with looks, {} acts ({lines} with lines), {} fx, {:.0}s",
+                    errors.len(), v["setting"].as_str().unwrap_or(""), v["mood"].as_str().unwrap_or(""), v["time"], v["weather"],
+                    len("props"), len("acts"), len("fx"), started.elapsed().as_secs_f64()
+                );
+                let map = crate::tilemap::current(&d).map(|a| a.describe()).unwrap_or_default();
+                let file = json!({ "genre": genre, "player": player, "gm": gm, "applied": n, "errors": errors, "view": v, "map": map });
+                std::fs::write(out.join(format!("{genre}.json")), serde_json::to_string_pretty(&file).unwrap()).unwrap();
+                for e in &errors {
+                    println!("  {genre} error: {e}");
+                }
+                s
+            }
+            Err(e) => format!("{genre}: the model couldn't be reached: {e}"),
+        };
+        println!("{line}");
+        summary.push(line);
+    }
+    std::fs::write(out.join("summary.txt"), summary.join("\n")).unwrap();
+}

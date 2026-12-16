@@ -11,6 +11,7 @@
   import Voices from "./Voices.svelte";
   import Maps from "./Maps.svelte";
   import TileMap from "./TileMap.svelte";
+  import SceneTV, { sceneOn, rememberScene } from "./SceneTV.svelte";
 
   let { cfg, leave, settings } = $props();
 
@@ -53,6 +54,9 @@
   let sideOpen = $state(false);
   let joining = $state(false);
   let reconnecting = $state(false);
+  // The Scene: the table's picture map in 3-D, as a "TV" above the story. Remembered in this browser.
+  let tv = $state(sceneOn());
+  let box = $state<HTMLTextAreaElement>();
 
   // An invitation from the host fills in both fields, so nobody types an address and a code.
   let pasted = $state("");
@@ -158,6 +162,31 @@
     stopSpeaking();
     send({ t: "submit", action: body });
     action = "";
+  }
+
+  function showTV(on: boolean) {
+    tv = on;
+    rememberScene(on);
+    if (on) sideOpen = false;
+  }
+  /** The latest thing the GM said, for the Scene's captions. */
+  const lastGm = $derived([...entries].reverse().find((e) => e.role === "assistant" && !e.ooc && !e.private)?.text ?? "");
+
+  /** "Talk"/"Attack"… tapped in the Scene: put it in the box, ready to read and lock in. */
+  async function fromScene(text: string) {
+    let t = text.trim();
+    if (t.startsWith('"')) {
+      saying = "say";
+      t = t.replace(/^"+|"+$/g, "");
+    } else {
+      saying = "do";
+      t = t.replace(/^>\s*/, "");
+    }
+    action = t;
+    sideOpen = false;
+    await tick();
+    box?.focus();
+    box?.setSelectionRange(action.length, action.length);
   }
 
   function openSide(id: string) {
@@ -284,6 +313,7 @@
 {:else}
   <div class="play">
     <div class="story">
+      {#if tv && me?.character}<SceneTV data={tilemap} me={me?.character ?? ""} onAct={fromScene} entryText={lastGm} close={() => showTV(false)} />{/if}
       <div class="log" bind:this={log}>
         <div class="log-inner">
           {#if !entries.length}<p class="muted">The story will appear here once the host begins.</p>{/if}
@@ -307,9 +337,10 @@
           <button class="ghost small" onclick={() => openSide("party")}>👥 Party</button>
           <button class="ghost small" onclick={() => openSide("status")}>📊 Sheet</button>
           <button class="ghost small" onclick={() => openSide("map")}>🗺 Map</button>
+          <button class="ghost small" class:on={tv} aria-pressed={tv} title="Show the story in 3-D above the log" onclick={() => showTV(!tv)}>🎬 3-D</button>
           <button class="ghost small" onclick={() => openSide("note")}>📜 Notes</button>
         </div>
-        <textarea rows="2" bind:value={action} placeholder={'What do you do?   > act   "speak"   /status'} aria-label="Your action" onkeydown={(e) => { if (e.key === "Enter" && !e.shiftKey && !platform.mobile) { e.preventDefault(); submit(); } }}></textarea>
+        <textarea rows="2" bind:this={box} bind:value={action} placeholder={'What do you do?   > act   "speak"   /status'} aria-label="Your action" onkeydown={(e) => { if (e.key === "Enter" && !e.shiftKey && !platform.mobile) { e.preventDefault(); submit(); } }}></textarea>
         <div class="row">
           <button class="primary" disabled={!me?.character} onclick={() => submit()}>Lock in</button>
           <button disabled={!me?.character} onclick={() => submit(true)}>Hold back this round</button>
@@ -325,8 +356,8 @@
     <aside class="side" class:open={sideOpen || !me?.character}>
       <div class="side-tabs">
         {#if me?.character}<button class="tab narrow-only" style="flex:none" aria-label="Back to the story" onclick={() => (sideOpen = false)}>← Story</button>{/if}
-        {#each [["party", "👥"], ["status", "Status"], ["map", "🗺"], ["music", "🎵"], ["note", "📜"], ["voices", "💬"]] as [id, label]}
-          <button class="tab" class:on={side === id} aria-label={id === "note" ? "Party notes" : id === "party" ? "Party" : id} onclick={() => (side = id)}>{label}</button>
+        {#each [["party", "👥"], ["status", "Status"], ["map", "🗺"], ["scene", "🎬"], ["music", "🎵"], ["note", "📜"], ["voices", "💬"]] as [id, label]}
+          <button class="tab" class:on={side === id} aria-label={id === "note" ? "Party notes" : id === "party" ? "Party" : id === "scene" ? "Scene (3-D)" : id} onclick={() => (side = id)}>{label}</button>
         {/each}
       </div>
       <div class="side-body col">
@@ -363,6 +394,15 @@
         {:else if side === "map"}
           <div style="height:60vh;display:flex;flex-direction:column"><TileMap data={tilemap} /></div>
           <Maps list={maps} />
+        {:else if side === "scene"}
+          {#if tv && me?.character}
+            <p class="small muted">The Scene is showing above the story.</p>
+            <button onclick={() => showTV(false)}>Hide it</button>
+          {:else}
+            <div style="height:60vh;display:flex;flex-direction:column"><SceneTV fill data={tilemap} me={me?.character ?? ""} onAct={fromScene} entryText={lastGm} /></div>
+            <button onclick={() => showTV(true)}>🎬 Show it above the story</button>
+            <p class="small muted">Walk with WASD and the mouse (or drag and the stick on a phone). Look at someone and tap Talk or Attack to put it in your box.</p>
+          {/if}
         {:else if side === "music"}
           <Sound {cfg} />
         {:else}

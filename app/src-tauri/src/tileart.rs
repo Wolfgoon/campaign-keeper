@@ -54,12 +54,55 @@ fn subject(name: &str) -> Option<(&'static str, bool)> {
         "chest" => ("a closed wooden treasure chest with gold trim", true),
         "camp" => ("a small tent with a campfire beside it", true),
         "quest" => ("a tall yellow flag with a big exclamation mark", true),
+        "ice" => ("smooth pale blue ice seen from above, a few white cracks and a shine", false),
+        "ash" => ("grey volcanic ash ground seen from above, a few dark cinders", false),
+        "mud" => ("wet brown mud seen from above, puddles and footprints", false),
+        "stone" => ("grey flagstone paving seen from above, irregular stones with dark joints", false),
+        "marble" => ("polished white marble floor seen from above, faint grey veins, large square slabs", false),
+        "carpet" => ("a rich red carpet with a gold border pattern, seen from above", false),
+        "planks" => ("a weathered wooden deck of long planks running left to right, seen from above", false),
+        "metal" => ("sci-fi metal deck plating seen from above, panel seams and small rivets", false),
+        "tiles" => ("clean small white square floor tiles seen from above, thin grey grout", false),
+        "concrete" => ("plain grey concrete pavement seen from above, a few cracks and slab joints", false),
+        "asphalt" => ("dark asphalt road seen from above, fine grit and a faint worn patch", false),
+        "glass" => ("a pane of blue-tinted glass seen from above, a thin frame and a white glint", false),
+        "hull" => ("a sci-fi starship bulkhead wall, heavy grey panels with bolts and a light strip", false),
+        "crystal" => ("a cluster of glowing blue crystal shards growing from rock, seen from above", false),
+        "coral" => ("a colourful coral reef seen from above, pink and orange coral branches", false),
+        "seabed" => ("sandy sea floor seen from above, small shells, pebbles and a strand of seaweed", false),
+        "jungle" => ("thick tropical jungle canopy seen from above, big broad leaves and vines", false),
+        "dunes" => ("rolling desert sand dunes seen from above, curved ridges with soft shadows", false),
+        "cliff" => ("the top of a steep rocky cliff seen from above, a sharp edge and cracked stone", false),
+        "pit" => ("a deep black pit or chasm seen from above, rocky edges falling into darkness", false),
+        "acid" => ("a pool of bubbling bright green acid seen from above", false),
+        "rubble" => ("broken rubble seen from above, scattered bricks, chunks of stone and dust", false),
+        "fence" => ("a wooden picket fence running left to right, seen from a top-down game angle", false),
+        "hedge" => ("a neatly trimmed green hedge seen from above", false),
+        "flowers" => ("a flower meadow seen from above, many small colourful flowers in green grass", false),
+        "grave" => ("graveyard ground seen from above: dark grass with a small grey tombstone", false),
+        "ruins" => ("crumbling ancient stone ruins seen from above, broken wall stubs and moss", false),
+        "tower" => ("the flat roof of a tall building or tower seen from straight above, edges and a vent", false),
+        "machine" => ("a chunky industrial machine seen from above, pipes, gauges and a glowing light", false),
+        "shelf" => ("a tall wooden bookshelf full of coloured books, front view", false),
+        "pillar" => ("the top of a round stone pillar seen from above on a stone floor", false),
+        "space" => ("deep black outer space with small scattered white and blue stars", false),
+        "animal" => ("a wild animal, a grey wolf standing side on, full body", true),
+        "undead" => ("a shambling undead skeleton warrior, full body, facing the viewer", true),
+        "spirit" => ("a pale glowing translucent ghost floating, full body", true),
+        "robot" => ("a boxy metal robot with glowing eyes standing, full body, facing the viewer", true),
+        "vehicle" => ("a small vehicle seen from a three-quarter top-down angle, a sturdy car", true),
+        "boss" => ("a towering menacing villain in dark armour with a crown, full body, facing the viewer", true),
         _ => return None,
     })
 }
 
 /// Ground that's drawn several times over, so it doesn't repeat.
-pub const NATURAL: &[&str] = &["grass", "forest", "water", "deep", "sand", "dirt", "snow", "swamp", "lava", "rock", "farm", "road", "floor", "wall", "mountain", "cave"];
+pub const NATURAL: &[&str] = &["grass", "forest", "water", "deep", "sand", "dirt", "snow", "swamp", "lava", "rock", "farm", "road", "floor", "wall", "mountain", "cave",
+    "ice", "ash", "mud", "stone", "jungle", "dunes", "seabed", "coral", "rubble", "flowers", "crystal", "acid", "space", "grave", "asphalt", "metal"];
+/// The classic pieces every campaign gets drawn up front; the rest (starship hull, coral, robots…)
+/// are only drawn once a map uses them, so a fantasy campaign doesn't pay for space art.
+const CLASSIC: &[&str] = &["grass", "forest", "water", "deep", "sand", "road", "dirt", "floor", "wall", "mountain", "snow", "swamp", "lava", "bridge", "door",
+    "building", "cave", "farm", "rock", "hero", "ally", "npc", "enemy", "monster", "item", "chest", "camp", "quest"];
 /// How many different drawings each natural ground gets.
 pub const VARIANTS: usize = 4;
 
@@ -145,17 +188,31 @@ fn described(dir: &Path, name: &str) -> String {
     found
 }
 
-fn make_named(cfg: &Config, dir: &Path, name: &str, kind: &str) -> Result<(), String> {
+fn make_named(cfg: &Config, dir: &Path, name: &str, kind: &str, look: &str) -> Result<(), String> {
     let (base, _) = subject(kind).ok_or_else(|| format!("unknown kind {kind}"))?;
     let about = described(dir, name);
+    // The map keeper's own words for them ("rusty silver robot with one eye") come first.
+    let base = if look.trim().is_empty() { base.to_string() } else { format!("{look}, full body") };
     let what = if about.is_empty() { format!("{name}: {base}") } else { format!("{name}, {base}. From the campaign's notes: {about}") };
     let world = style(dir);
     let png = from_model(cfg, name, &what, true, &world, "")?;
     atomic_write(&named_path(dir, name), &png)
 }
 
+/// The pieces worth having now: the classic set, plus any other terrain or kind the current map uses.
+fn wanted(dir: &Path) -> Vec<String> {
+    let area = crate::tilemap::current(dir);
+    let mut used: HashSet<&str> = CLASSIC.iter().copied().collect();
+    if let Some(a) = &area {
+        let letters: HashSet<char> = a.rows.iter().flat_map(|r| r.chars()).collect();
+        used.extend(TERRAIN.iter().filter(|(c, _)| letters.contains(c)).map(|(_, n)| *n));
+        used.extend(KINDS.iter().copied().filter(|k| a.tokens.values().any(|t| t.kind == *k)));
+    }
+    names().into_iter().filter(|n| used.contains(base(n).0)).collect()
+}
+
 pub fn missing(dir: &Path) -> Vec<String> {
-    names().into_iter().filter(|n| !folder(dir).join(format!("{n}.png")).exists()).collect()
+    wanted(dir).into_iter().filter(|n| !folder(dir).join(format!("{n}.png")).exists()).collect()
 }
 
 /// The campaign's own look, from its world overview, so a desert world gets desert grass.
@@ -250,7 +307,7 @@ pub fn fill(cfg: &Config, dir: &Path, mut made: impl FnMut(&str), mut failed: im
         if named_path(dir, name).exists() || FAILED.lock().map(|f| f.as_ref().is_some_and(|s| s.contains(&key))).unwrap_or(false) {
             continue;
         }
-        match make_named(cfg, dir, name, &t.kind) {
+        match make_named(cfg, dir, name, &t.kind, &t.look) {
             Ok(()) => made(name),
             Err(e) => {
                 if let Ok(mut f) = FAILED.lock() {
@@ -279,6 +336,22 @@ mod tests {
         for n in names() {
             assert!(subject(base(&n).0).is_some(), "{n}");
         }
+    }
+
+    #[test]
+    fn new_pieces_are_drawn_only_once_a_map_uses_them() {
+        let d = std::env::temp_dir().join(format!("ck-art-{}", uuid::Uuid::new_v4())).join("c");
+        crate::campaign::create(&d, "T").unwrap();
+        assert!(CLASSIC.iter().all(|c| names().iter().any(|n| n == c)));
+        let m = missing(&d);
+        assert!(m.contains(&"grass~1".to_string()) && m.contains(&"quest".to_string()));
+        assert!(!m.iter().any(|n| n.starts_with("metal") || n == "robot"));
+        crate::tilemap::apply(&d, "new metal Bridge\nput 1 1 hull\ntoken droid 2 2 R2").unwrap();
+        let m = missing(&d);
+        for want in ["metal", "metal~3", "hull", "robot"] {
+            assert!(m.contains(&want.to_string()), "{want}");
+        }
+        assert!(!m.iter().any(|n| n.starts_with("coral")));
     }
 
     #[test]
