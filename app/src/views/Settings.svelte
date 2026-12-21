@@ -64,6 +64,59 @@
     models = [];
   }
 
+  // OpenCode: one key, two plans. The model list is public, so it loads before a key is typed.
+  type OcModel = { id: string; name: string; free: boolean; input: number; output: number; context: number; description: string };
+  let ocModels = $state<OcModel[]>([]);
+  let ocLoading = $state(false);
+  let ocUsage = $state<any>(null);
+  let ocModel = $derived(ocModels.find((m) => m.id === cfg.opencode_model));
+  const money = (n: number) => (n >= 1 ? n.toFixed(2) : String(+n.toFixed(3)));
+  const ctx = (n: number) => (n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M` : `${Math.round(n / 1000)}k`);
+  const ocLabel = (m: OcModel) => (m.free ? m.name : `${m.name} · $${money(m.input)} / $${money(m.output)}`);
+
+  async function loadOcModels() {
+    ocLoading = true;
+    try {
+      ocModels = await call("opencode_models", { plan: cfg.opencode_plan || "go" });
+      if (!ocModels.some((m) => m.id === cfg.opencode_model)) {
+        cfg.opencode_model = ocModels.find((m) => m.id === "deepseek-v4.1-flash")?.id ?? ocModels[0]?.id ?? "";
+      }
+    } catch (e) {
+      toast(e);
+    }
+    ocLoading = false;
+  }
+
+  async function checkOc() {
+    ocUsage = null;
+    try {
+      ocUsage = await call("opencode_usage", { key: cfg.opencode_key ?? "" });
+      // A key without Go can only pay from the Zen balance.
+      if (!ocUsage.go && cfg.opencode_plan === "go") {
+        cfg.opencode_plan = "zen";
+        await loadOcModels();
+      }
+      await save();
+    } catch (e) {
+      toast(e);
+    }
+  }
+
+  function resets(t: string) {
+    if (!t) return "";
+    const d = new Date(t);
+    return isNaN(+d) ? "" : `resets ${d.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
+  }
+
+  let ocStarted = false;
+  $effect(() => {
+    if (cfg.engine === "opencode" && !ocStarted) {
+      ocStarted = true;
+      loadOcModels();
+      if (cfg.opencode_key?.trim()) checkOc();
+    }
+  });
+
   let version = $state("");
   // Bumped after the Google client changes, so the account card checks again.
   let acctKey = $state(0);
@@ -138,6 +191,7 @@
     <label class="check"><input type="radio" bind:group={cfg.engine} value="claude_code" style="width:auto" /> <span>Claude Code: your Claude account and plan, no API key</span></label>{/if}
     <label class="check"><input type="radio" bind:group={cfg.engine} value="api" style="width:auto" /> <span>Anthropic API key: pay per use</span></label>
     {#if !platform.mobile}<label class="check"><input type="radio" bind:group={cfg.engine} value="antigravity" style="width:auto" /> <span>Antigravity: your Google account through the Antigravity CLI, no API key</span></label>{/if}
+    <label class="check"><input type="radio" bind:group={cfg.engine} value="opencode" style="width:auto" /> <span>OpenCode: one key for the Go subscription or Zen pay-as-you-go, with DeepSeek, Kimi, GLM, Qwen, Claude, GPT, Gemini and free models</span></label>
     <label class="check"><input type="radio" bind:group={cfg.engine} value="other" style="width:auto" /> <span>Other models: free ones (Gemini, OpenRouter, Mistral, GLM, local models…), DeepSeek, Xiaomi MiMo, and more</span></label>
 
     {#if cfg.engine === "claude_code"}
@@ -151,6 +205,46 @@
       <label class="field"><span>API key</span><input type="password" bind:value={cfg.api_key} placeholder="sk-ant-…" /></label>
       <label class="check small"><input type="checkbox" bind:checked={cfg.remember_key} /> <span>Remember the key on this device</span></label>
       <label class="check small"><input type="checkbox" bind:checked={cfg.fallbacks} /> <span>If the model declines a request, retry it on a fallback model. Safety classifiers can occasionally flag ordinary fiction; this keeps the game going.</span></label>
+    {:else if cfg.engine === "opencode"}
+      <label class="field"><span>Plan</span>
+        <select bind:value={cfg.opencode_plan} onchange={loadOcModels}>
+          <option value="go">OpenCode Go: monthly subscription</option>
+          <option value="zen">OpenCode Zen: pay as you go from your balance</option>
+        </select>
+      </label>
+      <label class="field"><span>OpenCode API key</span><input type="password" bind:value={cfg.opencode_key} onchange={checkOc} placeholder="oc_sk_…" /></label>
+      <div class="row small">
+        <button onclick={checkOc}>Check key and usage</button>
+        <button class="ghost" onclick={() => openUrl("https://opencode.ai/console")}>Get a key / add balance</button>
+      </div>
+      {#if ocUsage}
+        {#if ocUsage.go}
+          <div class="col small" style="gap:4px">
+            <span class="muted">Go allowance used</span>
+            {#each [["Last 5 hours", ocUsage.rolling], ["This week", ocUsage.weekly], ["This month", ocUsage.monthly]] as [label, w]}
+              {#if w}
+                <div class="row" style="gap:8px">
+                  <span style="width:90px">{label}</span>
+                  <div class="gauge grow" style="width:auto" class:high={w.percent > 85}><i style:width="{Math.min(100, w.percent)}%"></i></div>
+                  <span style="width:44px;text-align:right">{Math.round(w.percent)}%</span>
+                  <span class="muted">{resets(w.resets_at)}</span>
+                </div>
+              {/if}
+            {/each}
+          </div>
+        {:else}
+          <p class="small muted">{ocUsage.note}</p>
+        {/if}
+      {/if}
+      <label class="field"><span>Model {#if ocLoading}<span class="muted">(loading…)</span>{/if}</span>
+        <select bind:value={cfg.opencode_model}>
+          {#if !ocModels.some((m) => m.id === cfg.opencode_model) && cfg.opencode_model}<option value={cfg.opencode_model}>{cfg.opencode_model}</option>{/if}
+          {#if ocModels.some((m) => m.free)}<optgroup label="Free (for a limited time)">{#each ocModels.filter((m) => m.free) as m}<option value={m.id}>{ocLabel(m)}</option>{/each}</optgroup>{/if}
+          <optgroup label={cfg.opencode_plan === "zen" ? "Paid: $ per million tokens in / out" : "In your Go plan: list price per million tokens in / out"}>{#each ocModels.filter((m) => !m.free) as m}<option value={m.id}>{ocLabel(m)}</option>{/each}</optgroup>
+        </select>
+      </label>
+      {#if ocModel}<p class="small muted">{ocModel.description}{ocModel.context ? ` ${ctx(ocModel.context)} context.` : ""}{ocModel.free ? " Free models are limited and may be refused outside the OpenCode app." : ""}</p>{/if}
+      <button class="ghost small" onclick={loadOcModels}>Refresh the model list</button>
     {:else if cfg.engine === "antigravity"}
       <p class="small">{agy.path ? `✔ Found ${agy.path}` : "✖ Antigravity wasn't found."}</p>
       <div class="row">

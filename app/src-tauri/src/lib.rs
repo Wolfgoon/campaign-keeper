@@ -95,6 +95,16 @@ fn forget_recent(s: S, path: String) -> R<()> {
 }
 
 #[tauri::command]
+async fn opencode_models(plan: String) -> R<Vec<engine::opencode::Model>> {
+    off_ui(move || engine::opencode::models(&plan)).await
+}
+
+#[tauri::command]
+async fn opencode_usage(key: String) -> R<engine::opencode::Usage> {
+    off_ui(move || engine::opencode::usage(&key)).await
+}
+
+#[tauri::command]
 async fn list_models(s: S<'_>) -> R<Vec<String>> {
     let cfg = s.game.lock().map_err(|_| "state lost")?.cfg.clone();
     off_ui(move || engine::openai::list_models(&cfg)).await
@@ -1004,7 +1014,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            get_config, set_config, list_models, claude_status, claude_install, claude_sign_in, agy_status, agy_install, agy_sign_in, agy_models,
+            get_config, set_config, list_models, opencode_models, opencode_usage, claude_status, claude_install, claude_sign_in, agy_status, agy_install, agy_sign_in, agy_models,
             open_campaign, new_campaign, close_campaign, list_campaigns, export_campaigns, forget_recent,
             overview, list_files, read_file, write_file, rename_file,
             trash_file, search_files, store_save, new_session_log, get_entries, play_state, send_text, begin, stop_turn,

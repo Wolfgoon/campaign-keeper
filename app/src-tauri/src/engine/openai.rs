@@ -45,14 +45,24 @@ fn call(cfg: &Config, body: Value) -> Result<ureq::Response, String> {
         .set("content-type", "application/json")
         .set("http-referer", "https://github.com/campaign-keeper")
         .set("x-title", "Campaign Keeper");
+    if cfg.other_url.contains("opencode.ai") {
+        // OpenCode Go refuses requests without these.
+        r = r.set("user-agent", &super::opencode::user_agent()).set("x-opencode-session", &super::opencode::session_id(&cfg.last_open));
+    }
     if let Some(k) = key(cfg) {
         r = r.set("authorization", &format!("Bearer {k}"));
     }
     match r.send_json(body) {
         Ok(x) => Ok(x),
-        Err(ureq::Error::Status(c, resp)) => Err(format!("The service reported an error ({c}): {}", crate::util::clip(&resp.into_string().unwrap_or_default(), 300))),
+        Err(ureq::Error::Status(c, resp)) => Err(format!("The service reported an error ({c}): {}", readable(&resp.into_string().unwrap_or_default()))),
         Err(e) => Err(format!("Couldn't reach {}: {e}", cfg.other_url)),
     }
+}
+
+/// The message out of a JSON error body (OpenCode's out-of-balance and limit notices), else the raw text.
+fn readable(body: &str) -> String {
+    let msg = serde_json::from_str::<Value>(body).ok().and_then(|v| v["error"]["message"].as_str().or(v["message"].as_str()).map(str::to_string));
+    crate::util::clip(&msg.unwrap_or_else(|| body.to_string()), 300)
 }
 
 /// One request, one whole reply. The Scribe needs tool calls, which the streaming path drops.
@@ -96,6 +106,9 @@ pub fn stream(cfg: &Config, req: &Request, on_delta: &mut dyn FnMut(&str), cance
         r => r?,
     };
     let mut reply = Reply { model: cfg.other_model.clone(), ..Default::default() };
+    // Everything the model sent, and how much of its visible part has gone to the screen.
+    let mut raw = String::new();
+    let mut shown = 0usize;
     for line in BufReader::new(resp.into_reader()).lines() {
         if cancel.load(Ordering::Relaxed) {
             return Err("stopped".into());
@@ -107,8 +120,12 @@ pub fn stream(cfg: &Config, req: &Request, on_delta: &mut dyn FnMut(&str), cance
         }
         let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
         if let Some(t) = v["choices"][0]["delta"]["content"].as_str() {
-            reply.text.push_str(t);
-            on_delta(t);
+            raw.push_str(t);
+            let (vis, settled) = visible(&raw);
+            if settled > shown {
+                on_delta(&vis[shown..settled]);
+                shown = settled;
+            }
         }
         if v["choices"][0]["finish_reason"] == "length" {
             reply.truncated = true;
@@ -118,6 +135,11 @@ pub fn stream(cfg: &Config, req: &Request, on_delta: &mut dyn FnMut(&str), cance
             reply.usage.output_tokens = v["usage"]["completion_tokens"].as_u64().unwrap_or(0);
         }
     }
+    let (vis, _) = visible(&raw);
+    if vis.len() > shown {
+        on_delta(&vis[shown..]);
+    }
+    reply.text = vis;
     if reply.usage.output_tokens == 0 {
         reply.usage.output_tokens = crate::util::tokens(&reply.text);
     }
@@ -126,6 +148,37 @@ pub fn stream(cfg: &Config, req: &Request, on_delta: &mut dyn FnMut(&str), cance
         reply.usage.input_tokens = req.system.iter().chain(req.messages.iter().map(|m| &m.1)).map(|t| crate::util::tokens(t)).sum();
     }
     Ok(reply)
+}
+
+/// Some models (MiniMax, local ones) think out loud inside `<think>…</think>` in the reply itself.
+/// Returns the text without those blocks, and how much of it is safe to show now: an open block
+/// hides everything after it, and a trailing "<thi" might be the start of one.
+fn visible(raw: &str) -> (String, usize) {
+    let mut out = String::new();
+    let mut rest = raw;
+    loop {
+        match rest.find("<think>") {
+            Some(a) => {
+                out.push_str(&rest[..a]);
+                match rest[a..].find("</think>") {
+                    Some(b) => rest = rest[a + b + 8..].trim_start_matches(['\n', '\r']),
+                    None => return (out.clone(), out.len()),
+                }
+            }
+            None => {
+                out.push_str(rest);
+                break;
+            }
+        }
+    }
+    let mut settled = out.len();
+    for k in (1..7).rev() {
+        if out.len() >= k && out.is_char_boundary(out.len() - k) && "<think>".starts_with(&out[out.len() - k..]) {
+            settled = out.len() - k;
+            break;
+        }
+    }
+    (out, settled)
 }
 
 pub fn once(cfg: &Config, model: &str, system: &str, user: &str) -> Result<String, String> {
@@ -156,6 +209,15 @@ pub fn list_models(cfg: &Config) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thinking_out_loud_never_reaches_the_story() {
+        assert_eq!(visible("<think>plan</think>\n\nHello"), ("Hello".to_string(), 5));
+        assert_eq!(visible("Hi <think>still going"), ("Hi ".to_string(), 3));
+        assert_eq!(visible("Hi <thi"), ("Hi <thi".to_string(), 3));
+        assert_eq!(visible("A < B"), ("A < B".to_string(), 5));
+        assert_eq!(visible("plain"), ("plain".to_string(), 5));
+    }
 
     #[test]
     fn a_deepseek_key_can_come_from_the_environment() {

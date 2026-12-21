@@ -1,10 +1,11 @@
-//! The four ways to reach a model. Everything above this module sees one streaming call and one
+//! The ways to reach a model. Everything above this module sees one streaming call and one
 //! small one-shot call (`helper`), whichever engine the player chose.
 
 pub mod anthropic;
 pub mod antigravity;
 pub mod claude_code;
 pub mod openai;
+pub mod opencode;
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -32,7 +33,17 @@ pub struct Reply {
     pub truncated: bool,
 }
 
+/// OpenCode is an OpenAI-compatible service with its address and model chosen for the player.
+pub fn resolve(cfg: &Config) -> std::borrow::Cow<'_, Config> {
+    if cfg.engine == "opencode" {
+        std::borrow::Cow::Owned(opencode::as_openai(cfg))
+    } else {
+        std::borrow::Cow::Borrowed(cfg)
+    }
+}
+
 pub fn stream(cfg: &Config, req: &Request, on_delta: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<Reply, String> {
+    let cfg = &*resolve(cfg);
     match cfg.engine.as_str() {
         "api" => anthropic::stream(cfg, req, on_delta, cancel),
         "other" => openai::stream(cfg, req, on_delta, cancel),
@@ -43,6 +54,7 @@ pub fn stream(cfg: &Config, req: &Request, on_delta: &mut dyn FnMut(&str), cance
 
 /// A small background job (keeper, condenser, referee). Never touches the game's chat.
 pub fn helper(cfg: &Config, system: &str, user: &str) -> Result<String, String> {
+    let cfg = &*resolve(cfg);
     let model = helper_model(cfg);
     match cfg.engine.as_str() {
         "api" => anthropic::once(cfg, &model, system, user),

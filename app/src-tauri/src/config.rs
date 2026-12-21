@@ -11,7 +11,7 @@ use crate::util::atomic_write;
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Config {
-    /// "claude_code", "api", "other" or "antigravity".
+    /// "claude_code", "api", "other", "opencode" or "antigravity".
     pub engine: String,
     pub claude_path: String,
     /// Where the Antigravity CLI (`agy`) lives, if it isn't found on its own.
@@ -31,6 +31,10 @@ pub struct Config {
     pub other_url: String,
     pub other_key: String,
     pub other_model: String,
+    /// OpenCode (opencode.ai): "go" (subscription) or "zen" (prepaid balance), one key for both.
+    pub opencode_plan: String,
+    pub opencode_key: String,
+    pub opencode_model: String,
     pub player_name: String,
     pub join_addr: String,
     pub music_volume: f64,
@@ -97,6 +101,9 @@ impl Default for Config {
             other_url: String::new(),
             other_key: String::new(),
             other_model: String::new(),
+            opencode_plan: "go".into(),
+            opencode_key: String::new(),
+            opencode_model: crate::engine::opencode::DEFAULT_MODEL.into(),
             player_name: String::new(),
             join_addr: String::new(),
             music_volume: 0.5,
