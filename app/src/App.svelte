@@ -143,6 +143,10 @@
   }
 
   onMount(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && settingsOpen) settingsOpen = false;
+    };
+    window.addEventListener("keydown", onKey);
     let un: Promise<() => void> | undefined;
     (async () => {
       await loadPlatform();
@@ -162,6 +166,7 @@
         })
       : Promise.resolve(() => {});
     return () => {
+      window.removeEventListener("keydown", onKey);
       un?.then((f) => f());
       sy.then((f) => f());
     };

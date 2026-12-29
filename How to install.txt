@@ -48,7 +48,7 @@ ON AN IPHONE, IPAD, OR ANYTHING ELSE WITH A WEB BROWSER
   the code, and play. On the same Wi-Fi it just works; from somewhere
   else, both of you need a free VPN such as Tailscale.
 
-ON A MAC: "Campaign Keeper 3.1.2.dmg"
+ON A MAC: "Campaign Keeper 3.2.1.dmg"
   Open it and drag Campaign Keeper into Applications. The same file runs
   on Apple Silicon and on Intel Macs. The first time you open it, macOS
   may say it can't verify the app: click Done, then open System Settings >
@@ -73,6 +73,7 @@ WHO NEEDS WHAT
   Hosts (and solo players): one of these, chosen in Settings:
     - Claude Code with a Claude Pro or Max plan. The app installs it for
       you: "Set up Claude Code for me", then "Sign in to Claude Code".
+    - OpenCode (Go or Zen) with an OpenCode key and live model picker.
     - An Anthropic API key.
     - Antigravity with your Google account (Windows 2.2.3 and later):
       "Set up Antigravity for me", then "Sign in to Antigravity".

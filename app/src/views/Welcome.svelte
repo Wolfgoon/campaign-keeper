@@ -8,10 +8,25 @@
   let { cfg, open, created, join, settings } = $props();
   let making = $state(false);
   let title = $state("");
+  let query = $state("");
   // The campaigns on this device, read from disk. The recent list can only name what was opened
   // in a window that still remembers it; this is everything that is actually here.
   let found = $state<any[]>([]);
   let packing = $state(false);
+
+  const filtered = $derived(
+    query.trim()
+      ? found.filter((c) => String(c.name ?? "").toLowerCase().includes(query.trim().toLowerCase()))
+      : found
+  );
+
+  const engineLabel = $derived.by(() => {
+    if (cfg.engine === "opencode") return `OpenCode · ${cfg.opencode_model || "auto"}`;
+    if (cfg.engine === "antigravity") return `Antigravity · ${cfg.agy_model || "auto"}`;
+    if (cfg.engine === "other") return cfg.other_model || "Custom model";
+    if (cfg.engine === "api") return `Anthropic API · ${cfg.model || "Claude"}`;
+    return `Claude Code · ${cfg.model || "Claude"}`;
+  });
 
   onMount(async () => {
     try {
@@ -90,11 +105,21 @@
     <img src="/icon.png" alt="" />
     <div>
       <h1>Campaign Keeper</h1>
-      <p class="muted">Keep your campaigns organized, and play them with Claude as your Game Master.</p>
+      <p class="muted">Keep your tabletop campaigns organized, and play them with your favorite AI Game Master.</p>
     </div>
     {#if making}
       <div class="card col">
-        <label class="field"><span>Campaign name</span><input bind:value={title} placeholder="e.g. Second Light" /></label>
+        <label class="field">
+          <span>Campaign name</span>
+          <input
+            bind:value={title}
+            placeholder="e.g. Second Light"
+            onkeydown={(e) => {
+              if (e.key === "Enter" && title.trim()) create();
+              else if (e.key === "Escape") making = false;
+            }}
+          />
+        </label>
         <div class="row">
           <button class="primary" disabled={!title.trim()} onclick={create}>{platform.mobile ? "Create it" : "Choose where to put it…"}</button>
           <button onclick={() => (making = false)}>Cancel</button>
@@ -103,24 +128,29 @@
     {:else}
       <button class="primary big" onclick={() => (making = true)}>✨ Start a new campaign…</button>
       {#if !platform.mobile}<button onclick={browse}>📂 Open a campaign folder…</button>{/if}
-      <button onclick={join}>👥 Join a friend's game…<span class="muted small" style="display:block">No Claude account needed</span></button>
+      <button onclick={join}>👥 Join a friend's game…<span class="muted small" style="display:block">No host AI account needed</span></button>
     {/if}
     {#if !platform.mobile}<p class="small muted drop">Or drop a campaign folder anywhere on this window.</p>{/if}
     <span class="grow"></span>
     <div class="row">
       {#if found.length}
-        <button class="ghost small" disabled={packing} onclick={saveCopy}>💾 {packing ? "Saving a copy…" : "Back up every campaign (zip)"}</button>
+        <button class="ghost small" disabled={packing} onclick={saveCopy}>💾 {packing ? "Saving a copy…" : "Back up all (zip)"}</button>
       {/if}
       <span class="grow"></span>
-      <button class="ghost small" onclick={settings}>⚙ Settings</button>
+      <button class="ghost small engine-pill" title="Configure AI Game Master in Settings" onclick={settings}>⚙ {engineLabel}</button>
     </div>
   </section>
 
   <section class="library">
     {#if found.length}
-      <h2>Your campaigns</h2>
+      <div class="row" style="justify-content:space-between">
+        <h2 style="margin:0">Your campaigns</h2>
+        {#if found.length > 3}
+          <input class="camp-search" type="search" bind:value={query} placeholder="Filter campaigns…" aria-label="Filter campaigns" />
+        {/if}
+      </div>
       <div class="shelf">
-        {#each found as c (c.path)}
+        {#each filtered as c (c.path)}
           <button class="camp" title={c.path} onclick={() => open(c.path)}>
             <span class="badge" style:background={hue(c.name)}>{initial(c.name)}</span>
             <span class="col" style="gap:2px;min-width:0">
@@ -131,6 +161,9 @@
           </button>
         {/each}
       </div>
+      {#if !filtered.length}
+        <p class="muted small">No campaigns match "{query}".</p>
+      {/if}
     {:else}
       <div class="empty">
         <h2>No campaigns yet</h2>

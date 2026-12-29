@@ -1,6 +1,6 @@
 # Campaign Keeper
 
-A desktop app for playing tabletop-style campaigns with an AI Game Master: Claude, Gemini through Antigravity, DeepSeek, or a free model online or on your own computer. It keeps your character, world, NPCs, quests, sessions and saves organized, and friends can join your game from their own computers.
+A desktop app for playing tabletop-style campaigns with an AI Game Master: Claude, OpenCode (Go and Zen), Gemini through Antigravity, DeepSeek, or a free model online or on your own computer. It keeps your character, world, NPCs, quests, sessions and saves organized, includes a 3-D Scene view and picture maps, and lets friends join your game from their own computers or browsers.
 
 ## Download
 
@@ -9,7 +9,7 @@ A desktop app for playing tabletop-style campaigns with an AI Game Master: Claud
 | Windows 10 or 11 (64-bit) | [Campaign Keeper Setup 3.2.0.exe](https://github.com/Wolfgoon/campaign-keeper/raw/main/installers/Campaign%20Keeper%20Setup%203.2.0.exe) (version 3.2.0) |
 | Android phone or tablet (Android 7+) | [Campaign Keeper 3.2.0 (Android).apk](https://github.com/Wolfgoon/campaign-keeper/raw/main/installers/Campaign%20Keeper%203.2.0%20%28Android%29.apk) (version 3.2.0) |
 | iPhone, iPad, or anything else with a web browser | Nothing to download for joining a friend's game: see **Joining without the app** below |
-| Mac (Apple Silicon or Intel, macOS 11+) | [Campaign Keeper 3.1.2.dmg](https://github.com/Wolfgoon/campaign-keeper/raw/main/installers/Campaign%20Keeper%203.1.2.dmg) (version 3.1.2) |
+| Mac (Apple Silicon or Intel, macOS 11+) | [Campaign Keeper 3.2.1.dmg](https://github.com/Wolfgoon/campaign-keeper/raw/main/installers/Campaign%20Keeper%203.2.1.dmg) (version 3.2.1) |
 | Linux or Steam Deck (x86-64, Desktop Mode) | [Campaign Keeper 3.1.2 (Linux & Steam Deck).AppImage](https://github.com/Wolfgoon/campaign-keeper/raw/main/installers/Campaign%20Keeper%203.1.2%20%28Linux%20%26%20Steam%20Deck%29.AppImage) (version 3.1.2) |
 
 ## Install
@@ -28,6 +28,7 @@ The warnings appear because the app isn't signed with a paid developer certifica
 - **Joining a friend's game:** the app, or just a web browser (see below).
 - **Hosting or playing solo:** one of these, chosen in Settings:
   - **Claude Code** with a Claude Pro or Max plan (computers only). The app sets it up for you: click **Set up Claude Code for me**, then **Sign in to Claude Code**.
+  - **OpenCode (Go or Zen)** with an OpenCode key and live model list (free and paid models, defaulting to DeepSeek V4.1 Flash).
   - An **Anthropic API key**.
   - **Antigravity** with your Google account (Windows 2.2.3 and later; computers only). The app sets it up for you: click **Set up Antigravity for me**, then **Sign in to Antigravity**.
   - **Other models:** pick a service from the list. Free options include Google Gemini, OpenRouter's free models, Mistral and GLM, or a model on your own computer with Ollama, LM Studio, KoboldCpp and others. DeepSeek (V4 Flash) and Xiaomi MiMo are cheap paid options.

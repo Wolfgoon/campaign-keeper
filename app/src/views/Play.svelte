@@ -34,6 +34,7 @@
   let maps = $state<any[]>([]);
   let tracks = $state<any[]>([]);
   let log: HTMLDivElement;
+  let scrolledUp = $state(false);
   let openActivity = $state<any>(null);
   let gmChat = $state(false);
   // On a narrow screen the side panel is a full-screen sheet, opened from the composer.
@@ -57,9 +58,15 @@
   function nearBottom() {
     return !log || log.scrollHeight - log.scrollTop - log.clientHeight < 200;
   }
+  function onScroll() {
+    scrolledUp = !nearBottom();
+  }
   async function toBottom() {
     await tick();
-    if (log) log.scrollTop = log.scrollHeight;
+    if (log) {
+      log.scrollTop = log.scrollHeight;
+      scrolledUp = false;
+    }
   }
 
   async function refresh(forceBottom = false) {
@@ -194,6 +201,18 @@
   onMount(() => {
     refresh(true);
     loadSide();
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
+        if (e.key === "1") { e.preventDefault(); mode = "do"; box?.focus(); }
+        else if (e.key === "2") { e.preventDefault(); mode = "say"; box?.focus(); }
+        else if (e.key === "3") { e.preventDefault(); mode = "story"; box?.focus(); }
+        else if (e.key === "4") { e.preventDefault(); mode = "ooc"; box?.focus(); }
+        else if (e.key.toLowerCase() === "s") { e.preventDefault(); if (!busy) send("/save"); }
+      } else if (e.key === "Escape") {
+        if (sideOpen) sideOpen = false;
+      }
+    };
+    window.addEventListener("keydown", onKey);
     const a = onGame(async (kind, data) => {
       if (kind === "stream") {
         const stick = nearBottom();
@@ -215,6 +234,7 @@
     });
     const b = onTable(async () => (table = await call("table_state")));
     return () => {
+      window.removeEventListener("keydown", onKey);
       a.then((f) => f());
       b.then((f) => f());
     };
@@ -236,7 +256,8 @@
 <div class="play">
   <div class="story">
     {#if tv}<SceneTV data={sceneData} me={hostPlays ?? ""} onAct={fromScene} entryText={lastGm} close={() => showTV(false)} />{/if}
-    <div class="log" bind:this={log}>
+    <div class="log-wrap">
+    <div class="log" bind:this={log} onscroll={onScroll}>
       <div class="log-inner">
         {#if start > 0}<button class="ghost" onclick={older}>⬆ Show older</button>{/if}
         {#if !entries.length && !busy}
@@ -256,8 +277,12 @@
           {#if !e.private || gmChat}<Entry {e} speak={(x: any) => speakEntry(x.text, x.voices, cfg.tts_speed)} />{/if}
         {/each}
         {#if stream}<div class="msg-gm">{@html md(stream)}</div>{/if}
-        {#if busy && status && !stream}<div class="msg-note">{status}</div>{/if}
+        {#if busy && !stream}<div class="msg-note thinking">{status || "The Game Master is writing…"}</div>{/if}
       </div>
+    </div>
+    {#if scrolledUp && entries.length}
+      <button class="jump-latest" onclick={toBottom} aria-label="Jump to latest message">↓ Latest</button>
+    {/if}
     </div>
     <div class="composer">
       <div class="composer-inner">
@@ -313,6 +338,10 @@
             <select class="small" style="width:auto;padding:2px 6px" bind:value={cfg.model} onchange={() => save?.()} aria-label="Claude model" title="Switch Claude model">
               {#each MODELS as m}<option value={m.id}>{m.name}</option>{/each}
             </select>
+          {:else if cfg.engine === "opencode"}
+            <span class="engine-tag" title="OpenCode ({cfg.opencode_plan || 'go'})">OpenCode · {cfg.opencode_model || "auto"}</span>
+          {:else if cfg.engine === "other" && cfg.other_model}
+            <span class="engine-tag">{cfg.other_model}</span>
           {/if}
           <span class="grow" style="text-align:right">{memoryLine}</span>
           {#if entries.length}<button class="ghost small" onclick={endChat}>End chat…</button>{/if}
