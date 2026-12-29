@@ -12,6 +12,7 @@
   let { cfg, save, close, playerOnly = false } = $props();
   let claude = $state<any>({});
   let agy = $state<any>({});
+  let ocCli = $state<any>({});
   let agyModels = $state<{ id: string; name: string; note?: string }[]>([...AGY_MODELS]);
   let models = $state<string[]>([]);
   let installing = $state(false);
@@ -26,9 +27,9 @@
       { name: "Google Gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-flash-latest", note: "Free key at aistudio.google.com. Huge context window and a generous free tier: the best free choice for long campaigns. Free-tier prompts may be used to improve Google's models." },
       { name: "OpenRouter (free models)", url: "https://openrouter.ai/api/v1", model: "", note: "Free key at openrouter.ai. Press List models and pick one ending in \":free\". About 50 free requests a day, 1,000 once you've ever added $10 of credit. Also has every paid model." },
       { name: "Mistral", url: "https://api.mistral.ai/v1", model: "mistral-large-latest", note: "Free \"Experiment\" plan at console.mistral.ai, no card needed. 128k context; rate limits are low but enough for play." },
-      { name: "Z.ai GLM", url: "https://api.z.ai/api/paas/v4", model: "glm-4.5-flash", note: "Free key at z.ai. The Flash models are free, with a 128k context window." },
-      { name: "Zhipu GLM (China)", url: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4.5-flash", note: "Mainland China version of Z.ai, at bigmodel.cn. The Flash models are free." },
-      { name: "Alibaba Qwen", url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", note: "Free starting quota for new accounts at Alibaba Cloud Model Studio. Long context." },
+      { name: "Z.ai GLM", url: "https://api.z.ai/api/paas/v4", model: "glm-5.3-flash", note: "Free key at z.ai. The Flash models are free, with a 128k context window." },
+      { name: "Zhipu GLM (China)", url: "https://open.bigmodel.cn/api/paas/v4", model: "glm-5.3-flash", note: "Mainland China version of Z.ai, at bigmodel.cn. The Flash models are free." },
+      { name: "Alibaba Qwen", url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", model: "qwen4-max", note: "Free starting quota for new accounts at Alibaba Cloud Model Studio. Long context." },
       { name: "Cohere", url: "https://api.cohere.ai/compatibility/v1", model: "command-a-03-2025", note: "Free trial key at dashboard.cohere.com: about 1,000 calls a month. 256k context." },
       { name: "NVIDIA NIM", url: "https://integrate.api.nvidia.com/v1", model: "", note: "Free developer access at build.nvidia.com, many open models (DeepSeek, Qwen, Llama, Nemotron). Press List models." },
       { name: "Hugging Face", url: "https://router.huggingface.co/v1", model: "", note: "A small monthly free credit with a Hugging Face token; routes to many open models. Press List models." },
@@ -47,7 +48,7 @@
       { name: "GPT4All", url: "http://localhost:4891/v1", model: "", note: "Enable the local API server in its settings." },
     ]],
     ["Cheap paid", [
-      { name: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-v4-flash", note: "platform.deepseek.com. The regular V4 Flash: very cheap, quick, and good at storytelling. The key can also come from DEEPSEEK_API_KEY." },
+      { name: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-v4.1-flash", note: "platform.deepseek.com. DeepSeek V4.1 Flash: very cheap, quick, and great at storytelling. The key can also come from DEEPSEEK_API_KEY." },
       { name: "Xiaomi MiMo", url: "https://api.xiaomimimo.com/v1", model: "mimo-v2.6-pro", note: "platform.xiaomimimo.com. Token-plan subscribers use their regional address instead." },
     ]],
   ];
@@ -125,9 +126,25 @@
     if (platform.web) return;
     claude = await call("claude_status");
     agy = await call("agy_status");
+    ocCli = await call("opencode_status").catch(() => ({}));
     version = await getVersion();
     if (agy.path) loadAgyModels();
   });
+
+  async function installOpencode() {
+    installing = true;
+    try {
+      toast(await call("opencode_install"));
+      ocCli = await call("opencode_status").catch(() => ({}));
+    } catch (e) {
+      toast(e);
+    }
+    installing = false;
+  }
+
+  async function refreshOpencodeCli() {
+    ocCli = await call("opencode_status").catch(() => ({}));
+  }
 
   async function loadAgyModels() {
     try {
@@ -191,7 +208,7 @@
     <label class="check"><input type="radio" bind:group={cfg.engine} value="claude_code" style="width:auto" /> <span>Claude Code: your Claude account and plan, no API key</span></label>{/if}
     <label class="check"><input type="radio" bind:group={cfg.engine} value="api" style="width:auto" /> <span>Anthropic API key: pay per use</span></label>
     {#if !platform.mobile}<label class="check"><input type="radio" bind:group={cfg.engine} value="antigravity" style="width:auto" /> <span>Antigravity: your Google account through the Antigravity CLI, no API key</span></label>{/if}
-    <label class="check"><input type="radio" bind:group={cfg.engine} value="opencode" style="width:auto" /> <span>OpenCode: one key for the Go subscription or Zen pay-as-you-go, with DeepSeek, Kimi, GLM, Qwen, Claude, GPT, Gemini and free models</span></label>
+    <label class="check"><input type="radio" bind:group={cfg.engine} value="opencode" style="width:auto" /> <span>OpenCode: automatic via the OpenCode CLI (no API key needed), or with an API key for Go / Zen models (DeepSeek V4.1 Flash, GLM 5.4, Qwen 4, Kimi K3, Claude, GPT, Gemini and free models)</span></label>
     <label class="check"><input type="radio" bind:group={cfg.engine} value="other" style="width:auto" /> <span>Other models: free ones (Gemini, OpenRouter, Mistral, GLM, local models…), DeepSeek, Xiaomi MiMo, and more</span></label>
 
     {#if cfg.engine === "claude_code"}
@@ -206,17 +223,34 @@
       <label class="check small"><input type="checkbox" bind:checked={cfg.remember_key} /> <span>Remember the key on this device</span></label>
       <label class="check small"><input type="checkbox" bind:checked={cfg.fallbacks} /> <span>If the model declines a request, retry it on a fallback model. Safety classifiers can occasionally flag ordinary fiction; this keeps the game going.</span></label>
     {:else if cfg.engine === "opencode"}
+      {#if !platform.mobile}
+        <p class="small">
+          {#if ocCli.path}
+            ✔ Found {ocCli.path}{#if ocCli.account} · Signed in as <b>{ocCli.account}</b> (automatic — no API key needed){:else} · Not signed in yet{/if}
+          {:else}
+            ✖ OpenCode CLI wasn't found. Install it for automatic terminal sign-in, or paste an API key below.
+          {/if}
+        </p>
+        <div class="row">
+          {#if !ocCli.path}<button class="primary" disabled={installing} onclick={installOpencode}>{installing ? "Installing…" : "Set up OpenCode for me"}</button>{/if}
+          <button onclick={() => call("opencode_sign_in").catch(toast)}>Sign in to OpenCode (terminal)…</button>
+          <button class="ghost small" onclick={refreshOpencodeCli}>↻ Check sign-in</button>
+        </div>
+      {/if}
       <label class="field"><span>Plan</span>
         <select bind:value={cfg.opencode_plan} onchange={loadOcModels}>
           <option value="go">OpenCode Go: monthly subscription</option>
           <option value="zen">OpenCode Zen: pay as you go from your balance</option>
         </select>
       </label>
-      <label class="field"><span>OpenCode API key</span><input type="password" bind:value={cfg.opencode_key} onchange={checkOc} placeholder="oc_sk_…" /></label>
+      <label class="field"><span>OpenCode API key {#if ocCli.path && !platform.mobile}<span class="muted">(optional — leave blank to use the signed-in CLI automatically)</span>{/if}</span><input type="password" bind:value={cfg.opencode_key} onchange={checkOc} placeholder="oc_sk_…" /></label>
       <div class="row small">
-        <button onclick={checkOc}>Check key and usage</button>
-        <button class="ghost" onclick={() => openUrl("https://opencode.ai/console")}>Get a key / add balance</button>
+        {#if cfg.opencode_key?.trim()}<button onclick={checkOc}>Check key and usage</button>{/if}
+        <button class="ghost" onclick={() => openUrl("https://opencode.ai/console")}>OpenCode Console / balance</button>
       </div>
+      {#if !platform.mobile}
+        <label class="field"><span>OpenCode CLI location, if it wasn't found</span><input bind:value={cfg.opencode_path} onchange={refreshOpencodeCli} /></label>
+      {/if}
       {#if ocUsage}
         {#if ocUsage.go}
           <div class="col small" style="gap:4px">

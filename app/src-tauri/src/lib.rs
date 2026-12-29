@@ -95,13 +95,37 @@ fn forget_recent(s: S, path: String) -> R<()> {
 }
 
 #[tauri::command]
-async fn opencode_models(plan: String) -> R<Vec<engine::opencode::Model>> {
-    off_ui(move || engine::opencode::models(&plan)).await
+async fn opencode_models(s: S<'_>, plan: String) -> R<Vec<engine::opencode::Model>> {
+    let cfg = s.game.lock().map_err(|_| "state lost")?.cfg.clone();
+    off_ui(move || engine::opencode::models_with_cli(&cfg, &plan)).await
 }
 
 #[tauri::command]
 async fn opencode_usage(key: String) -> R<engine::opencode::Usage> {
     off_ui(move || engine::opencode::usage(&key)).await
+}
+
+#[tauri::command]
+async fn opencode_status(s: S<'_>) -> R<Value> {
+    let cfg = s.game.lock().map_err(|_| "state lost")?.cfg.clone();
+    off_ui(move || {
+        Ok(json!({
+            "path": engine::opencode::find(&cfg).map(|p| p.display().to_string()),
+            "account": engine::opencode::account(&cfg),
+        }))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn opencode_install() -> R<String> {
+    off_ui(engine::opencode::install).await
+}
+
+#[tauri::command]
+fn opencode_sign_in(s: S) -> R<()> {
+    let cfg = s.game.lock().map_err(|_| "state lost")?.cfg.clone();
+    engine::opencode::sign_in(&cfg)
 }
 
 #[tauri::command]
@@ -1019,7 +1043,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            get_config, set_config, list_models, opencode_models, opencode_usage, claude_status, claude_install, claude_sign_in, agy_status, agy_install, agy_sign_in, agy_models,
+            get_config, set_config, list_models, opencode_models, opencode_usage, opencode_status, opencode_install, opencode_sign_in, claude_status, claude_install, claude_sign_in, agy_status, agy_install, agy_sign_in, agy_models,
             open_campaign, new_campaign, close_campaign, list_campaigns, export_campaigns, forget_recent,
             overview, list_files, read_file, write_file, rename_file,
             trash_file, search_files, store_save, new_session_log, get_entries, play_state, send_text, begin, stop_turn,

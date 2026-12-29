@@ -43,6 +43,9 @@ pub fn resolve(cfg: &Config) -> std::borrow::Cow<'_, Config> {
 }
 
 pub fn stream(cfg: &Config, req: &Request, on_delta: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<Reply, String> {
+    if cfg.engine == "opencode" && opencode::use_cli(cfg) {
+        return opencode::stream(cfg, req, on_delta, cancel);
+    }
     let cfg = &*resolve(cfg);
     match cfg.engine.as_str() {
         "api" => anthropic::stream(cfg, req, on_delta, cancel),
@@ -54,6 +57,14 @@ pub fn stream(cfg: &Config, req: &Request, on_delta: &mut dyn FnMut(&str), cance
 
 /// A small background job (keeper, condenser, referee). Never touches the game's chat.
 pub fn helper(cfg: &Config, system: &str, user: &str) -> Result<String, String> {
+    if cfg.engine == "opencode" && opencode::use_cli(cfg) {
+        let model = if cfg.helper_model.trim().is_empty() || cfg.helper_model.trim() == "auto" {
+            cfg.opencode_model.as_str()
+        } else {
+            cfg.helper_model.trim()
+        };
+        return opencode::once(cfg, model, system, user);
+    }
     let cfg = &*resolve(cfg);
     let model = helper_model(cfg);
     match cfg.engine.as_str() {

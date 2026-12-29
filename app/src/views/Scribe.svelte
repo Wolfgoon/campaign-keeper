@@ -26,7 +26,7 @@
     if (cfg.engine === "opencode") {
       return cfg.opencode_key?.trim()
         ? { name: cfg.opencode_model || "OpenCode", ready: true, note: "" }
-        : { name: "OpenCode", ready: false, note: "Add your OpenCode API key in Settings." };
+        : { name: "OpenCode", ready: false, note: "Scribe tool-calling needs an OpenCode API key in Settings (play works automatically via OpenCode CLI without a key)." };
     }
     if (cfg.engine === "other") {
       const model = String(cfg.other_model ?? "").trim();

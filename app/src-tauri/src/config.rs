@@ -31,7 +31,8 @@ pub struct Config {
     pub other_url: String,
     pub other_key: String,
     pub other_model: String,
-    /// OpenCode (opencode.ai): "go" (subscription) or "zen" (prepaid balance), one key for both.
+    /// OpenCode (opencode.ai): "go" (subscription) or "zen" (prepaid balance), via CLI or API key.
+    pub opencode_path: String,
     pub opencode_plan: String,
     pub opencode_key: String,
     pub opencode_model: String,
@@ -90,7 +91,7 @@ impl Default for Config {
             agy_model: String::new(),
             api_key: String::new(),
             remember_key: false,
-            model: "claude-opus-5-5".into(),
+            model: "claude-opus-5-6".into(),
             effort: "medium".into(),
             max_tokens: 32000,
             fallbacks: true,
@@ -101,6 +102,7 @@ impl Default for Config {
             other_url: String::new(),
             other_key: String::new(),
             other_model: String::new(),
+            opencode_path: String::new(),
             opencode_plan: "go".into(),
             opencode_key: String::new(),
             opencode_model: crate::engine::opencode::DEFAULT_MODEL.into(),

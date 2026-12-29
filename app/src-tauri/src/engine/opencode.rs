@@ -1,19 +1,380 @@
-//! OpenCode (opencode.ai): one key for two plans. Zen bills a prepaid balance, Go is a monthly
-//! subscription with its own model list. Both translate every chat model (Claude, GPT, Gemini,
-//! Qwen, …) to the OpenAI chat-completions API, so play goes through `openai.rs` with the address
-//! and model filled in here. Go refuses requests without a user agent and a stable
-//! `x-opencode-session`, which `openai::call` adds for opencode.ai addresses.
+//! OpenCode (opencode.ai): automatic via the signed-in `opencode` CLI (no API key needed!), OR
+//! via an OpenCode API key for Go (monthly subscription) / Zen (prepaid balance) through the
+//! OpenAI-compatible path. When no API key is entered on a computer and the `opencode` CLI is
+//! installed, play runs automatically through `opencode run --format json --archived`.
 
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
 
+use super::claude_code::{command, no_window};
+use super::{Reply, Request};
+use crate::chat::Usage as ChatUsage;
 use crate::config::Config;
 
 pub const ZEN: &str = "https://opencode.ai/inference";
 pub const GO: &str = "https://opencode.ai/inference/go";
 pub const DEFAULT_MODEL: &str = "deepseek-v4.1-flash";
+
+const NO_TOOLS: &str = "IMPORTANT: You are acting solely as the Game Master text engine inside Campaign Keeper. \
+Follow the <system> instructions and reply with your response text ONLY. \
+Do NOT call any tools, run commands, read or write files, or search the web.";
+
+/// Locate the `opencode` CLI binary on this computer.
+pub fn find(cfg: &Config) -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("CK_OPENCODE") {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    if !cfg.opencode_path.trim().is_empty() {
+        let pb = PathBuf::from(cfg.opencode_path.trim());
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    let names: &[&str] = if cfg!(windows) { &["opencode.exe", "opencode.cmd"] } else { &["opencode"] };
+    let mut dirs_: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    if let Some(h) = dirs::home_dir() {
+        dirs_.push(h.join(".opencode").join("bin"));
+        dirs_.push(h.join(".local").join("bin"));
+        dirs_.push(h.join("bin"));
+    }
+    if let Ok(a) = std::env::var("LOCALAPPDATA") {
+        dirs_.push(Path::new(&a).join("opencode").join("bin"));
+    }
+    dirs_.push(PathBuf::from("/opt/homebrew/bin"));
+    dirs_.push(PathBuf::from("/usr/local/bin"));
+    for d in dirs_ {
+        for n in names {
+            let p = d.join(n);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// True when OpenCode should run automatically through the local signed-in `opencode` CLI
+/// (desktop, no explicit API key pasted, and `opencode` is installed).
+pub fn use_cli(cfg: &Config) -> bool {
+    !crate::config::mobile() && cfg.opencode_key.trim().is_empty() && find(cfg).is_some()
+}
+
+/// Read the signed-in OpenCode account label from `opencode auth list` (never reads secrets).
+pub fn account(cfg: &Config) -> Option<String> {
+    let exe = find(cfg)?;
+    let mut cmd = command(&exe);
+    cmd.args(["auth", "list"]);
+    no_window(&mut cmd);
+    let out = cmd.output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_auth_list(&text)
+}
+
+fn parse_auth_list(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let l = line.trim();
+        if l.is_empty() {
+            continue;
+        }
+        let low = l.to_lowercase();
+        if low.starts_with("opencode") && (low.contains("stored") || low.contains("active") || l.contains('@')) {
+            let parts: Vec<&str> = l.split_whitespace().collect();
+            if parts.len() >= 2 && parts[1] != "stored" {
+                return Some(parts[1].to_string());
+            }
+            return Some("Signed in".to_string());
+        }
+    }
+    None
+}
+
+/// Install the OpenCode CLI using the official installer.
+pub fn install() -> Result<String, String> {
+    let mut c = if cfg!(windows) {
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://opencode.ai/install.ps1 | iex"]);
+        c
+    } else {
+        let mut c = Command::new("bash");
+        c.args(["-c", "curl -fsSL https://opencode.ai/install | bash"]);
+        c
+    };
+    no_window(&mut c);
+    let out = c.output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok("OpenCode is installed. Now sign in once via terminal.".into())
+    } else {
+        Err(format!("OpenCode didn't finish installing: {}", String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("")))
+    }
+}
+
+/// Open a visible terminal running `opencode auth login`, so the player signs in automatically.
+pub fn sign_in(cfg: &Config) -> Result<(), String> {
+    let exe = find(cfg).ok_or("OpenCode wasn't found on this computer. Click 'Set up OpenCode for me' first.")?;
+    let res = if cfg!(windows) {
+        Command::new("cmd").args(["/C", "start", "OpenCode", "cmd", "/K"]).arg(&exe).args(["auth", "login"]).spawn()
+    } else if cfg!(target_os = "macos") {
+        let script = format!("tell app \"Terminal\" to do script \"'{}' auth login\"", exe.display().to_string().replace('\'', "'\\''"));
+        Command::new("osascript").args(["-e", &script]).spawn()
+    } else {
+        Command::new("x-terminal-emulator").arg("-e").arg(&exe).args(["auth", "login"]).spawn()
+    };
+    res.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Turn `(plan, model)` into the `provider/model` ID that `opencode run --model` expects.
+pub fn cli_model_id(plan: &str, model: &str) -> String {
+    let m = model.trim();
+    let m = if m.is_empty() { DEFAULT_MODEL } else { m };
+    if m.contains('/') {
+        return m.to_string();
+    }
+    if plan == "zen" || m.ends_with("-free") || m == "big-pickle" {
+        format!("opencode/{m}")
+    } else {
+        format!("opencode-go/{m}")
+    }
+}
+
+fn workdir(sub: &str) -> Result<PathBuf, String> {
+    let d = crate::config::local_dir().join("opencode").join(sub);
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    Ok(d)
+}
+
+fn friendly_cli(text: &str) -> String {
+    let t = text.to_lowercase();
+    if t.contains("auth") || t.contains("login") || t.contains("unauthorized") || t.contains("401") {
+        "OpenCode isn't signed in. Open Settings → OpenCode and click 'Sign in to OpenCode (terminal)…'.".into()
+    } else if t.contains("quota") || t.contains("rate limit") || t.contains("limit") {
+        format!("OpenCode limit reached: {}", crate::util::clip(text.trim(), 240))
+    } else {
+        format!("OpenCode CLI error: {}", crate::util::clip(text.trim(), 350))
+    }
+}
+
+/// Parse one NDJSON line emitted by `opencode run --format json`.
+fn apply_cli_event(line: &str, reply: &mut Reply, on_delta: &mut dyn FnMut(&str)) -> Option<String> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    if let Some(sid) = v["sessionID"].as_str() {
+        if !sid.is_empty() {
+            reply.session = Some(format!("oc:{sid}"));
+        }
+    }
+    match v["type"].as_str().unwrap_or("") {
+        "text" => {
+            if let Some(t) = v["part"]["text"].as_str() {
+                if !t.is_empty() {
+                    reply.text.push_str(t);
+                    on_delta(t);
+                }
+            }
+        }
+        "step_finish" => {
+            let p = &v["part"];
+            if p["reason"].as_str() == Some("length") {
+                reply.truncated = true;
+            }
+            let tok = &p["tokens"];
+            if tok.is_object() {
+                reply.usage.add(&ChatUsage {
+                    input_tokens: tok["input"].as_u64().unwrap_or(0),
+                    output_tokens: tok["output"].as_u64().unwrap_or(0),
+                    cache_read_input_tokens: tok["cache"]["read"].as_u64().unwrap_or(0),
+                    cache_creation_input_tokens: tok["cache"]["write"].as_u64().unwrap_or(0),
+                });
+            }
+        }
+        "error" => {
+            let msg = v["error"]["message"].as_str().or_else(|| v["message"].as_str()).unwrap_or("OpenCode failed");
+            return Some(msg.to_string());
+        }
+        _ => {}
+    }
+    None
+}
+
+/// Stream a GM turn through the signed-in `opencode` CLI (no API key needed).
+pub fn stream(cfg: &Config, req: &Request, on_delta: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<Reply, String> {
+    let exe = find(cfg).ok_or("OpenCode wasn't found. Click 'Set up OpenCode for me' in Settings or paste an API key.")?;
+    let dir = workdir("gm")?;
+    let model = cli_model_id(&cfg.opencode_plan, &cfg.opencode_model);
+    let resume = req.session.as_deref().and_then(|s| s.strip_prefix("oc:"));
+
+    let mut cmd = command(&exe);
+    cmd.args(["run", "--format", "json", "--archived", "--model", &model]);
+    if let Some(id) = resume {
+        cmd.args(["--session", id]);
+    }
+    no_window(&mut cmd);
+
+    let prompt = if resume.is_some() {
+        req.messages.last().map(|(_, t)| t.clone()).unwrap_or_default()
+    } else {
+        let sys = req.system.join("\n\n");
+        let conv = req.messages.iter().map(|(r, t)| format!("<{r}>\n{t}\n</{r}>")).collect::<Vec<_>>().join("\n\n");
+        format!("{NO_TOOLS}\n\n<system>\n{sys}\n</system>\n\n{conv}")
+    };
+
+    let mut child = cmd
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Couldn't start OpenCode CLI: {e}"))?;
+
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(prompt.as_bytes());
+    });
+
+    let stderr = child.stderr.take().ok_or("no stderr")?;
+    let err_text = Arc::new(Mutex::new(String::new()));
+    let et = err_text.clone();
+    std::thread::spawn(move || {
+        for l in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if let Ok(mut e) = et.lock() {
+                e.push_str(&l);
+                e.push('\n');
+            }
+        }
+    });
+
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let child = Mutex::new(child);
+    let mut reply = Reply { model, ..Default::default() };
+    let mut err: Option<String> = None;
+    let cancelled = AtomicBool::new(false);
+    let finished = AtomicBool::new(false);
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !finished.load(Ordering::Relaxed) {
+                if cancel.load(Ordering::Relaxed) {
+                    cancelled.store(true, Ordering::Relaxed);
+                    if let Ok(mut c) = child.lock() {
+                        let _ = c.kill();
+                    }
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(120));
+            }
+        });
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Some(e) = apply_cli_event(&line, &mut reply, on_delta) {
+                err = Some(e);
+            }
+        }
+        finished.store(true, Ordering::Relaxed);
+    });
+
+    let status = child.into_inner().map_err(|_| "child lost")?.wait().map_err(|e| e.to_string())?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("stopped".into());
+    }
+    if let Some(e) = err {
+        return Err(friendly_cli(&e));
+    }
+    if !status.success() && reply.text.trim().is_empty() {
+        let e = err_text.lock().map(|s| s.clone()).unwrap_or_default();
+        return Err(friendly_cli(if e.trim().is_empty() { "OpenCode exited with an error" } else { &e }));
+    }
+    Ok(reply)
+}
+
+/// One-shot helper call (keeper, condenser, referee, tilemap) through `opencode run`.
+pub fn once(cfg: &Config, model: &str, system: &str, user: &str) -> Result<String, String> {
+    let exe = find(cfg).ok_or("OpenCode wasn't found.")?;
+    let dir = workdir("helper")?;
+    let full_model = cli_model_id(&cfg.opencode_plan, if model.trim().is_empty() { &cfg.opencode_model } else { model });
+    let mut cmd = command(&exe);
+    cmd.args(["run", "--format", "json", "--archived", "--model", &full_model]);
+    no_window(&mut cmd);
+    let prompt = format!("{NO_TOOLS}\n\n<system>\n{system}\n</system>\n\n{user}");
+    let mut child = cmd
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Couldn't start OpenCode CLI: {e}"))?;
+    child.stdin.take().ok_or("no stdin")?.write_all(prompt.as_bytes()).map_err(|e| e.to_string())?;
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let mut reply = Reply::default();
+    let mut err: Option<String> = None;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Some(e) = apply_cli_event(line, &mut reply, &mut |_| {}) {
+            err = Some(e);
+        }
+    }
+    if let Some(e) = err {
+        return Err(friendly_cli(&e));
+    }
+    if !out.status.success() && reply.text.trim().is_empty() {
+        return Err(friendly_cli(&String::from_utf8_lossy(&out.stderr)));
+    }
+    Ok(reply.text.trim().to_string())
+}
+
+/// Fallback model list parsed from `opencode models` when the public HTTP catalog is unreachable.
+pub fn cli_models(cfg: &Config, plan: &str) -> Vec<Model> {
+    let Some(exe) = find(cfg) else { return Vec::new() };
+    let mut cmd = command(&exe);
+    cmd.arg("models");
+    no_window(&mut cmd);
+    let Ok(out) = cmd.output() else { return Vec::new() };
+    parse_cli_models(&String::from_utf8_lossy(&out.stdout), plan)
+}
+
+fn parse_cli_models(text: &str, plan: &str) -> Vec<Model> {
+    let want_prefix = if plan == "zen" { "opencode/" } else { "opencode-go/" };
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let l = line.trim();
+        if let Some(id) = l.strip_prefix(want_prefix) {
+            if !id.is_empty() {
+                let free = id.ends_with("-free") || id == "big-pickle";
+                out.push(Model {
+                    id: id.to_string(),
+                    name: id.to_string(),
+                    free,
+                    input: 0.0,
+                    output: 0.0,
+                    context: 0,
+                    description: String::new(),
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| (!a.free, a.name.to_lowercase()).partial_cmp(&(!b.free, b.name.to_lowercase())).unwrap());
+    out
+}
+
+/// Load the model list from OpenCode's public HTTP catalog, falling back to the local CLI.
+pub fn models_with_cli(cfg: &Config, plan: &str) -> Result<Vec<Model>, String> {
+    match models(plan) {
+        Ok(list) if !list.is_empty() => Ok(list),
+        res => {
+            let local = cli_models(cfg, plan);
+            if !local.is_empty() {
+                Ok(local)
+            } else {
+                res
+            }
+        }
+    }
+}
 
 pub fn base(plan: &str) -> &'static str {
     if plan == "zen" {
@@ -205,6 +566,45 @@ mod tests {
         assert_eq!(session_id("/a/b"), session_id("/a/b"));
         assert_ne!(session_id("/a/b"), session_id("/a/c"));
         assert!(session_id("").starts_with("ck-"));
+    }
+
+    #[test]
+    fn cli_model_ids_prefix_by_plan_and_free_models() {
+        assert_eq!(cli_model_id("go", ""), "opencode-go/deepseek-v4.1-flash");
+        assert_eq!(cli_model_id("go", "deepseek-v4-pro"), "opencode-go/deepseek-v4-pro");
+        assert_eq!(cli_model_id("zen", "glm-5.4"), "opencode/glm-5.4");
+        assert_eq!(cli_model_id("go", "deepseek-v4.1-flash-free"), "opencode/deepseek-v4.1-flash-free");
+        assert_eq!(cli_model_id("go", "opencode-go/qwen4-max"), "opencode-go/qwen4-max");
+    }
+
+    #[test]
+    fn cli_ndjson_events_collect_text_session_and_usage() {
+        let mut reply = Reply::default();
+        let mut streamed = String::new();
+        let lines = [
+            r#"{"type":"step_start","sessionID":"ses_abc","part":{"type":"step-start"}}"#,
+            r#"{"type":"text","sessionID":"ses_abc","part":{"type":"text","text":"The door creaks."}}"#,
+            r#"{"type":"step_finish","sessionID":"ses_abc","part":{"type":"step-finish","reason":"stop","tokens":{"input":1200,"output":45,"cache":{"read":800,"write":100}}}}"#,
+        ];
+        for l in lines {
+            assert!(apply_cli_event(l, &mut reply, &mut |t| streamed.push_str(t)).is_none());
+        }
+        assert_eq!(reply.session.as_deref(), Some("oc:ses_abc"));
+        assert_eq!(reply.text, "The door creaks.");
+        assert_eq!(streamed, "The door creaks.");
+        assert_eq!(reply.usage.input_tokens, 1200);
+        assert_eq!(reply.usage.output_tokens, 45);
+        assert_eq!(reply.usage.cache_read_input_tokens, 800);
+        assert_eq!(reply.usage.cache_creation_input_tokens, 100);
+        assert!(!reply.truncated);
+    }
+
+    #[test]
+    fn auth_list_and_cli_models_parse_cleanly() {
+        assert_eq!(parse_auth_list("OpenCode  player@example.com  stored\n"), Some("player@example.com".into()));
+        assert_eq!(parse_auth_list(""), None);
+        let ms = parse_cli_models("opencode-go/deepseek-v4.1-flash\nopencode-go/qwen4-max\nopencode/big-pickle\n", "go");
+        assert_eq!(ms.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["deepseek-v4.1-flash", "qwen4-max"]);
     }
 
     /// Talks to OpenCode for real: `OPENCODE_API_KEY=… cargo test --lib opencode -- --ignored`.
