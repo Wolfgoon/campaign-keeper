@@ -6,6 +6,8 @@ name: Windows build
 
 on:
   workflow_dispatch:
+  push:
+    branches: [windows-build]
 
 jobs:
   windows:
