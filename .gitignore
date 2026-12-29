@@ -1,2 +1,4 @@
 .DS_Store
 /TEMPLATE_2
+# Scene view demo videos (large; kept locally, not in git)
+demo/*.mp4

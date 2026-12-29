@@ -12,13 +12,20 @@ export function variantAt(x: number, y: number) {
 }
 
 // Natural ground can be mirrored and turned without looking wrong, which breaks up the repeat.
-const MIRROR = new Set(["grass", "forest", "water", "deep", "sand", "dirt", "snow", "swamp", "lava", "rock", "farm", "cave", "mountain", "floor"]);
+export const MIRROR = new Set(["grass", "forest", "water", "deep", "sand", "dirt", "snow", "swamp", "lava", "rock", "farm", "cave", "mountain", "floor",
+  "ice", "ash", "mud", "stone", "jungle", "dunes", "seabed", "coral", "rubble", "flowers", "acid", "space", "crystal"]);
 const VARIANTS = 4;
 
-const STAND_IN: Record<string, string> = {
+/** Every terrain's plain colour (shown until its art arrives). Same names as tilemap.rs TERRAIN. */
+export const STAND_IN: Record<string, string> = {
   void: "#07070b", grass: "#4f9a3c", forest: "#2a6a2a", water: "#2f6fc0", deep: "#173f7a", sand: "#e3cc8a", road: "#8a8070",
   dirt: "#8a6238", floor: "#9c6b3d", wall: "#5a5a66", mountain: "#7d7a78", snow: "#e9f0f8", swamp: "#4c5c2c", lava: "#c8401a",
   bridge: "#8a5a2e", door: "#6b3f1e", building: "#a33a2a", cave: "#2a262c", farm: "#7a5230", rock: "#6c6862",
+  ice: "#bfe3f0", ash: "#4a4644", mud: "#5c4630", stone: "#8f8a80", marble: "#e6e2da", carpet: "#8a2a32", planks: "#a8743e",
+  metal: "#7c8690", tiles: "#d8dcd8", concrete: "#a3a19c", asphalt: "#3c3c40", glass: "#9fd0e6", hull: "#5e6874", crystal: "#9fd8f0",
+  coral: "#e0785c", seabed: "#c8b48a", jungle: "#1f5a26", dunes: "#e8c27a", cliff: "#6a5a4c", pit: "#0c0a0a", acid: "#7cc62a",
+  rubble: "#7a746a", fence: "#7a5a38", hedge: "#2f6a2a", flowers: "#6aa84a", grave: "#556b44", ruins: "#8a8478", tower: "#7a7f8a",
+  machine: "#6a7078", shelf: "#6b4a2e", pillar: "#c8c0b0", space: "#04040a",
 };
 
 export const KIND_LOOK: Record<string, { col: string; icon: string; word: string }> = {
@@ -31,6 +38,12 @@ export const KIND_LOOK: Record<string, { col: string; icon: string; word: string
   chest: { col: "#b45309", icon: "📦", word: "Chest" },
   camp: { col: "#f97316", icon: "⛺", word: "Camp" },
   quest: { col: "#facc15", icon: "❗", word: "Go here" },
+  animal: { col: "#a16207", icon: "🐺", word: "Animal" },
+  undead: { col: "#9ca3af", icon: "💀", word: "Undead" },
+  spirit: { col: "#93c5fd", icon: "👻", word: "Spirit" },
+  robot: { col: "#94a3b8", icon: "🤖", word: "Robot" },
+  vehicle: { col: "#64748b", icon: "🚗", word: "Vehicle" },
+  boss: { col: "#7f1d1d", icon: "👑", word: "Boss" },
 };
 
 function canvas(draw: (c: CanvasRenderingContext2D) => void) {
