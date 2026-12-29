@@ -25,6 +25,37 @@ pub fn no_window(cmd: &mut Command) {
     let _ = cmd;
 }
 
+/// `--strict-mcp-config` keeps the player's own MCP servers out, but Claude Code refuses the flag
+/// outright when an enterprise (managed) MCP config is present. So it's only passed when there is
+/// none, and once Claude Code has refused it this run, never again.
+static STRICT_REFUSED: AtomicBool = AtomicBool::new(false);
+
+fn managed_mcp() -> bool {
+    let paths: &[&str] = if cfg!(target_os = "macos") {
+        &["/Library/Application Support/ClaudeCode/managed-mcp.json"]
+    } else if cfg!(windows) {
+        &[r"C:\Program Files\ClaudeCode\managed-mcp.json", r"C:\ProgramData\ClaudeCode\managed-mcp.json"]
+    } else {
+        &["/etc/claude-code/managed-mcp.json"]
+    };
+    paths.iter().any(|p| Path::new(p).exists())
+}
+
+pub fn strict_mcp(cmd: &mut Command) {
+    if !STRICT_REFUSED.load(Ordering::Relaxed) && !managed_mcp() {
+        cmd.arg("--strict-mcp-config");
+    }
+}
+
+/// True (and remembered) when an error is Claude Code refusing `--strict-mcp-config`.
+pub fn refused_strict(text: &str) -> bool {
+    let hit = text.contains("--strict-mcp-config");
+    if hit {
+        STRICT_REFUSED.store(true, Ordering::Relaxed);
+    }
+    hit
+}
+
 pub fn find(cfg: &Config) -> Option<PathBuf> {
     if let Ok(p) = std::env::var("CK_CLAUDE") {
         return Some(PathBuf::from(p));
@@ -116,6 +147,13 @@ fn friendly(text: &str) -> String {
 }
 
 pub fn stream(cfg: &Config, req: &Request, on_delta: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<Reply, String> {
+    match stream_run(cfg, req, on_delta, cancel) {
+        Err(e) if refused_strict(&e) => stream_run(cfg, req, on_delta, cancel),
+        r => r,
+    }
+}
+
+fn stream_run(cfg: &Config, req: &Request, on_delta: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<Reply, String> {
     let exe = find(cfg).ok_or("Claude Code wasn't found on this computer. Install it from Settings, set its location there, or switch to an API key.")?;
     std::fs::create_dir_all(&req.workdir).map_err(|e| e.to_string())?;
     trust(&req.workdir);
@@ -123,8 +161,9 @@ pub fn stream(cfg: &Config, req: &Request, on_delta: &mut dyn FnMut(&str), cance
     std::fs::write(&sys, req.system.join("\n\n")).map_err(|e| e.to_string())?;
 
     let mut cmd = command(&exe);
-    cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config"])
-        .args(["--setting-sources", "", "--tools", "", "--model", &cfg.model, "--effort", &cfg.effort])
+    cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
+    strict_mcp(&mut cmd);
+    cmd.args(["--setting-sources", "", "--tools", "", "--model", &cfg.model, "--effort", &cfg.effort])
         .arg("--system-prompt-file")
         .arg(&sys);
     let resume = req.session.as_deref().filter(|s| !s.starts_with("agy:"));
@@ -264,6 +303,13 @@ fn flatten(messages: &[(String, String)]) -> String {
 }
 
 pub fn once(cfg: &Config, model: &str, system: &str, user: &str) -> Result<String, String> {
+    match once_run(cfg, model, system, user) {
+        Err(e) if refused_strict(&e) => once_run(cfg, model, system, user),
+        r => r,
+    }
+}
+
+fn once_run(cfg: &Config, model: &str, system: &str, user: &str) -> Result<String, String> {
     let exe = find(cfg).ok_or("Claude Code wasn't found")?;
     let dir = crate::config::local_dir().join("helper");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -271,7 +317,9 @@ pub fn once(cfg: &Config, model: &str, system: &str, user: &str) -> Result<Strin
     let sys = dir.join(format!("system-{}.md", std::process::id()));
     std::fs::write(&sys, system).map_err(|e| e.to_string())?;
     let mut cmd = command(&exe);
-    cmd.args(["-p", "--strict-mcp-config", "--setting-sources", "", "--tools", "", "--no-session-persistence", "--model", model])
+    cmd.arg("-p");
+    strict_mcp(&mut cmd);
+    cmd.args(["--setting-sources", "", "--tools", "", "--no-session-persistence", "--model", model])
         .arg("--system-prompt-file")
         .arg(&sys);
     no_window(&mut cmd);
@@ -321,7 +369,27 @@ pub fn sign_in(cfg: &Config) -> Result<(), String> {
     let res = if cfg!(windows) {
         Command::new("cmd").current_dir(&dir).args(["/C", "start", "Claude Code", "cmd", "/K"]).arg(&exe).spawn()
     } else if cfg!(target_os = "macos") {
-        Command::new("osascript").args(["-e", &format!("tell app \"Terminal\" to do script \"{}\"", exe.display())]).spawn()
+        // Not `osascript … tell app "Terminal"`: macOS silently blocks an app's Apple Events to
+        // Terminal unless it declares NSAppleEventsUsageDescription. Opening a .command file with
+        // `open` needs no permission, and Terminal runs it in the player's own login shell.
+        let q = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', r"'\''"));
+        let script = dir.join("sign-in-to-claude-code.command");
+        let body = format!(
+            "#!/bin/zsh\ncd {} || exit 1\n{} auth login --claudeai\necho\necho \"When it says you're signed in, close this window and go back to Campaign Keeper.\"\n",
+            q(&dir),
+            q(&exe)
+        );
+        std::fs::write(&script, body).map_err(|e| format!("Couldn't prepare the sign-in: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755));
+        }
+        let out = Command::new("/usr/bin/open").args(["-a", "Terminal"]).arg(&script).output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(format!("Couldn't open Terminal for the sign-in: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        return Ok(());
     } else {
         Command::new("x-terminal-emulator").current_dir(&dir).arg("-e").arg(&exe).spawn()
     };

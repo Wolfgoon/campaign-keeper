@@ -328,7 +328,9 @@ fn run_claude_code(cfg: &Config, dir: &Path, prompt: &str) -> Result<Outcome, St
     std::fs::write(&sys, format!("{SYSTEM}{extra}")).map_err(|e| e.to_string())?;
     claude_code::trust(dir);
     let mut cmd = claude_code::command(&exe);
-    cmd.args(["-p", "--strict-mcp-config", "--setting-sources", "", "--permission-mode", "acceptEdits", "--tools", "Read,Edit,Write,Glob,Grep", "--model", &cfg.model, "--effort", &cfg.effort])
+    cmd.arg("-p");
+    claude_code::strict_mcp(&mut cmd);
+    cmd.args(["--setting-sources", "", "--permission-mode", "acceptEdits", "--tools", "Read,Edit,Write,Glob,Grep", "--model", &cfg.model, "--effort", &cfg.effort])
         .arg("--system-prompt-file")
         .arg(&sys);
     claude_code::no_window(&mut cmd);
@@ -344,6 +346,10 @@ fn run_claude_code(cfg: &Config, dir: &Path, prompt: &str) -> Result<Outcome, St
     child.stdin.take().ok_or("no stdin")?.write_all(full.as_bytes()).map_err(|e| e.to_string())?;
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        if claude_code::refused_strict(&err) || claude_code::refused_strict(&String::from_utf8_lossy(&out.stdout)) {
+            return run_claude_code(cfg, dir, prompt);
+        }
         return Err("The Scribe stopped unexpectedly.".to_string());
     }
     let mut edits = BTreeMap::new();
