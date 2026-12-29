@@ -106,12 +106,18 @@ async fn opencode_usage(key: String) -> R<engine::opencode::Usage> {
 }
 
 #[tauri::command]
-async fn opencode_status(s: S<'_>) -> R<Value> {
-    let cfg = s.game.lock().map_err(|_| "state lost")?.cfg.clone();
+async fn opencode_status(s: S<'_>, path: Option<String>) -> R<Value> {
+    let mut cfg = s.game.lock().map_err(|_| "state lost")?.cfg.clone();
+    if let Some(p) = path {
+        cfg.opencode_path = p;
+    }
     off_ui(move || {
+        let found = engine::opencode::find(&cfg).map(|p| p.display().to_string());
+        let (account, note) = engine::opencode::account_status(&cfg);
         Ok(json!({
-            "path": engine::opencode::find(&cfg).map(|p| p.display().to_string()),
-            "account": engine::opencode::account(&cfg),
+            "path": found,
+            "account": account,
+            "note": note,
         }))
     })
     .await

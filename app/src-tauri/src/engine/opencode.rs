@@ -65,19 +65,151 @@ pub fn use_cli(cfg: &Config) -> bool {
     !crate::config::mobile() && cfg.opencode_key.trim().is_empty() && find(cfg).is_some()
 }
 
-/// Read the signed-in OpenCode account label from `opencode auth list` (never reads secrets).
+/// Read the signed-in OpenCode account label (never reads secrets).
+/// Checks in order:
+/// 1. OpenCode's local SQLite credential table (`opencode.db`, read-only, <1 ms, no subprocess).
+/// 2. `opencode auth list --format json` (in a safe local dir, never `/`).
+/// 3. Plain-text `opencode auth list` (ANSI-stripped, stdout + stderr).
 pub fn account(cfg: &Config) -> Option<String> {
-    let exe = find(cfg)?;
+    account_status(cfg).0
+}
+
+/// Like `account`, plus an optional diagnostic message when sign-in wasn't detected.
+pub fn account_status(cfg: &Config) -> (Option<String>, Option<String>) {
+    if let Some(a) = account_from_db() {
+        return (Some(a), None);
+    }
+    let Some(exe) = find(cfg) else {
+        return (None, Some("OpenCode CLI binary wasn't found.".into()));
+    };
+    let safe_dir = crate::config::local_dir().join("opencode");
+    let _ = std::fs::create_dir_all(&safe_dir);
+
+    let mut jcmd = command(&exe);
+    jcmd.args(["auth", "list", "--format", "json"]).current_dir(&safe_dir);
+    no_window(&mut jcmd);
+    if let Ok(out) = jcmd.output() {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if let Some(a) = parse_auth_json(&stdout) {
+            return (Some(a), None);
+        }
+    }
+
     let mut cmd = command(&exe);
-    cmd.args(["auth", "list"]);
+    cmd.args(["auth", "list"]).current_dir(&safe_dir);
     no_window(&mut cmd);
-    let out = cmd.output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    parse_auth_list(&text)
+    match cmd.output() {
+        Ok(out) => {
+            let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            if let Some(a) = parse_auth_list(&combined) {
+                return (Some(a), None);
+            }
+            let detail = crate::util::clip(combined.trim(), 180);
+            let note = if detail.is_empty() {
+                "No signed-in OpenCode account found yet.".into()
+            } else {
+                format!("opencode auth list returned: {detail}")
+            };
+            (None, Some(note))
+        }
+        Err(e) => (None, Some(format!("Couldn't run opencode auth list: {e}"))),
+    }
+}
+
+fn opencode_db_paths() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        if !xdg.trim().is_empty() {
+            out.push(PathBuf::from(xdg).join("opencode").join("opencode.db"));
+        }
+    }
+    if let Some(h) = dirs::home_dir() {
+        out.push(h.join(".local").join("share").join("opencode").join("opencode.db"));
+    }
+    if let Some(d) = dirs::data_local_dir() {
+        out.push(d.join("opencode").join("opencode.db"));
+    }
+    out
+}
+
+/// Read only the non-secret display label/email from OpenCode's local SQLite store.
+fn account_from_db() -> Option<String> {
+    use rusqlite::{Connection, OpenFlags};
+    for p in opencode_db_paths() {
+        if !p.is_file() {
+            continue;
+        }
+        let Ok(conn) = Connection::open_with_flags(&p, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX) else {
+            continue;
+        };
+        if let Ok(label) = conn.query_row(
+            "SELECT label FROM credential WHERE active = 1 AND label IS NOT NULL AND trim(label) != '' \
+             ORDER BY CASE WHEN lower(integration_id) LIKE 'opencode%' THEN 0 ELSE 1 END, time_updated DESC LIMIT 1",
+            [],
+            |r| r.get::<_, String>(0),
+        ) {
+            if !label.trim().is_empty() {
+                return Some(label.trim().to_string());
+            }
+        }
+        if let Ok(email) = conn.query_row(
+            "SELECT email FROM account WHERE email IS NOT NULL AND trim(email) != '' ORDER BY time_updated DESC LIMIT 1",
+            [],
+            |r| r.get::<_, String>(0),
+        ) {
+            if !email.trim().is_empty() {
+                return Some(email.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_auth_json(text: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(text.trim()).ok()?;
+    let arr = v.as_array()?;
+    let mut fallback: Option<String> = None;
+    for item in arr {
+        let is_oc = item["id"].as_str().unwrap_or("").to_lowercase().contains("opencode")
+            || item["name"].as_str().unwrap_or("").to_lowercase().contains("opencode");
+        if let Some(conns) = item["connections"].as_array() {
+            for c in conns {
+                let label = c["label"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                if is_oc {
+                    return Some(label.unwrap_or("Signed in").to_string());
+                }
+                if fallback.is_none() {
+                    fallback = Some(label.unwrap_or("Signed in").to_string());
+                }
+            }
+        }
+    }
+    fallback
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for x in chars.by_ref() {
+                    if x.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn parse_auth_list(text: &str) -> Option<String> {
-    for line in text.lines() {
+    let clean = strip_ansi(text);
+    for line in clean.lines() {
         let l = line.trim();
         if l.is_empty() {
             continue;
@@ -117,15 +249,41 @@ pub fn install() -> Result<String, String> {
 /// Open a visible terminal running `opencode auth login`, so the player signs in automatically.
 pub fn sign_in(cfg: &Config) -> Result<(), String> {
     let exe = find(cfg).ok_or("OpenCode wasn't found on this computer. Click 'Set up OpenCode for me' first.")?;
-    let res = if cfg!(windows) {
-        Command::new("cmd").args(["/C", "start", "OpenCode", "cmd", "/K"]).arg(&exe).args(["auth", "login"]).spawn()
-    } else if cfg!(target_os = "macos") {
-        let script = format!("tell app \"Terminal\" to do script \"'{}' auth login\"", exe.display().to_string().replace('\'', "'\\''"));
-        Command::new("osascript").args(["-e", &script]).spawn()
-    } else {
-        Command::new("x-terminal-emulator").arg("-e").arg(&exe).args(["auth", "login"]).spawn()
-    };
-    res.map(|_| ()).map_err(|e| e.to_string())
+    if cfg!(windows) {
+        return Command::new("cmd")
+            .args(["/C", "start", "OpenCode", "cmd", "/K"])
+            .arg(&exe)
+            .args(["auth", "login"])
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+    }
+    if cfg!(target_os = "macos") {
+        let escaped = exe.display().to_string().replace('\'', "'\\''");
+        let script = format!("tell app \"Terminal\"\nactivate\ndo script \"'{escaped}' auth login\"\nend tell");
+        if Command::new("osascript").args(["-e", &script]).status().is_ok_and(|s| s.success()) {
+            return Ok(());
+        }
+        // Fallback if macOS Automation permission for Terminal is blocked: open a .command script.
+        let dir = crate::config::local_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let cmd_file = dir.join("sign-in-to-opencode.command");
+        let body = format!("#!/bin/sh\nexec '{escaped}' auth login\n");
+        std::fs::write(&cmd_file, body).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&cmd_file, std::fs::Permissions::from_mode(0o755));
+        }
+        return Command::new("open").arg(&cmd_file).spawn().map(|_| ()).map_err(|e| e.to_string());
+    }
+    Command::new("x-terminal-emulator")
+        .arg("-e")
+        .arg(&exe)
+        .args(["auth", "login"])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Turn `(plan, model)` into the `provider/model` ID that `opencode run --model` expects.
@@ -627,7 +785,12 @@ mod tests {
     #[test]
     fn auth_list_and_cli_models_parse_cleanly() {
         assert_eq!(parse_auth_list("OpenCode  player@example.com  stored\n"), Some("player@example.com".into()));
+        assert_eq!(parse_auth_list("\x1b[32mOpenCode\x1b[0m  player@example.com  stored\n"), Some("player@example.com".into()));
         assert_eq!(parse_auth_list(""), None);
+        assert_eq!(
+            parse_auth_json(r#"[{"id":"opencode","name":"OpenCode","connections":[{"type":"credential","label":"player@example.com","method":"oauth"}]}]"#),
+            Some("player@example.com".into())
+        );
         let ms = parse_cli_models("opencode-go/deepseek-v4.1-flash\nopencode-go/qwen4-max\nopencode/big-pickle\n", "go");
         assert_eq!(ms.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["deepseek-v4.1-flash", "qwen4-max"]);
     }

@@ -12,7 +12,8 @@
   let { cfg, save, close, playerOnly = false } = $props();
   let claude = $state<any>({});
   let agy = $state<any>({});
-  let ocCli = $state<any>({});
+  let ocCli = $state<any>(null);
+  let ocChecking = $state(false);
   let agyModels = $state<{ id: string; name: string; note?: string }[]>([...AGY_MODELS]);
   let models = $state<string[]>([]);
   let installing = $state(false);
@@ -114,6 +115,7 @@
     if (cfg.engine === "opencode" && !ocStarted) {
       ocStarted = true;
       loadOcModels();
+      if (!platform.mobile && (!ocCli || !ocCli.account)) refreshOpencodeCli(false);
       if (cfg.opencode_key?.trim()) checkOc();
     }
   });
@@ -126,7 +128,7 @@
     if (platform.web) return;
     claude = await call("claude_status");
     agy = await call("agy_status");
-    ocCli = await call("opencode_status").catch(() => ({}));
+    refreshOpencodeCli(false);
     version = await getVersion();
     if (agy.path) loadAgyModels();
   });
@@ -135,15 +137,28 @@
     installing = true;
     try {
       toast(await call("opencode_install"));
-      ocCli = await call("opencode_status").catch(() => ({}));
+      await refreshOpencodeCli(true);
     } catch (e) {
       toast(e);
     }
     installing = false;
   }
 
-  async function refreshOpencodeCli() {
-    ocCli = await call("opencode_status").catch(() => ({}));
+  async function refreshOpencodeCli(announce = true) {
+    if (platform.web) return;
+    ocChecking = true;
+    try {
+      ocCli = await call("opencode_status", { path: cfg.opencode_path ?? "" });
+      if (announce) {
+        if (ocCli.account) toast(`OpenCode CLI signed in as ${ocCli.account}.`);
+        else if (ocCli.note) toast(ocCli.note);
+        else toast("No signed-in OpenCode account detected yet.");
+      }
+    } catch (e) {
+      ocCli = { path: null, account: null, note: String(e) };
+      if (announce) toast(e);
+    }
+    ocChecking = false;
   }
 
   async function loadAgyModels() {
@@ -224,18 +239,32 @@
       <label class="check small"><input type="checkbox" bind:checked={cfg.fallbacks} /> <span>If the model declines a request, retry it on a fallback model. Safety classifiers can occasionally flag ordinary fiction; this keeps the game going.</span></label>
     {:else if cfg.engine === "opencode"}
       {#if !platform.mobile}
-        <p class="small">
-          {#if ocCli.path}
-            ✔ Found {ocCli.path}{#if ocCli.account} · Signed in as <b>{ocCli.account}</b> (automatic — no API key needed){:else} · Not signed in yet{/if}
-          {:else}
-            ✖ OpenCode CLI wasn't found. Install it for automatic terminal sign-in, or paste an API key below.
-          {/if}
-        </p>
-        <div class="row">
-          {#if !ocCli.path}<button class="primary" disabled={installing} onclick={installOpencode}>{installing ? "Installing…" : "Set up OpenCode for me"}</button>{/if}
-          <button onclick={() => call("opencode_sign_in").catch(toast)}>Sign in to OpenCode (terminal)…</button>
-          <button class="ghost small" onclick={refreshOpencodeCli}>↻ Check sign-in</button>
-        </div>
+        {#if ocChecking && !ocCli}
+          <p class="small muted">Checking OpenCode CLI…</p>
+        {:else if ocCli?.path && ocCli?.account}
+          <div class="card col" style="gap:6px;border-color:var(--accent)">
+            <div class="small" style="color:var(--ok)">✔ OpenCode CLI ready · Signed in as <b>{ocCli.account}</b> (automatic — no API key needed)</div>
+            <div class="small muted mono">{ocCli.path}</div>
+            <div class="row">
+              <button class="ghost small" onclick={() => call("opencode_sign_in").catch(toast)}>Switch account (terminal)…</button>
+              <button class="ghost small" disabled={ocChecking} onclick={() => refreshOpencodeCli(true)}>{ocChecking ? "Checking…" : "↻ Re-check"}</button>
+            </div>
+          </div>
+        {:else}
+          <p class="small">
+            {#if ocCli?.path}
+              ✔ Found {ocCli.path} · Not signed in yet
+            {:else}
+              ✖ OpenCode CLI wasn't found. Install it for automatic terminal sign-in, or paste an API key below.
+            {/if}
+          </p>
+          {#if ocCli?.note}<p class="small muted">{ocCli.note}</p>{/if}
+          <div class="row">
+            {#if !ocCli?.path}<button class="primary" disabled={installing} onclick={installOpencode}>{installing ? "Installing…" : "Set up OpenCode for me"}</button>{/if}
+            <button class="primary" onclick={() => call("opencode_sign_in").catch(toast)}>Sign in to OpenCode (terminal)…</button>
+            <button class="ghost small" disabled={ocChecking} onclick={() => refreshOpencodeCli(true)}>{ocChecking ? "Checking…" : "↻ Check sign-in"}</button>
+          </div>
+        {/if}
       {/if}
       <label class="field"><span>Plan</span>
         <select bind:value={cfg.opencode_plan} onchange={loadOcModels}>
@@ -243,13 +272,26 @@
           <option value="zen">OpenCode Zen: pay as you go from your balance</option>
         </select>
       </label>
-      <label class="field"><span>OpenCode API key {#if ocCli.path && !platform.mobile}<span class="muted">(optional — leave blank to use the signed-in CLI automatically)</span>{/if}</span><input type="password" bind:value={cfg.opencode_key} onchange={checkOc} placeholder="oc_sk_…" /></label>
-      <div class="row small">
-        {#if cfg.opencode_key?.trim()}<button onclick={checkOc}>Check key and usage</button>{/if}
-        <button class="ghost" onclick={() => openUrl("https://opencode.ai/console")}>OpenCode Console / balance</button>
-      </div>
-      {#if !platform.mobile}
-        <label class="field"><span>OpenCode CLI location, if it wasn't found</span><input bind:value={cfg.opencode_path} onchange={refreshOpencodeCli} /></label>
+      {#if ocCli?.path && ocCli?.account && !cfg.opencode_key?.trim() && !platform.mobile}
+        <details>
+          <summary class="small muted">Optional: use an OpenCode API key instead (for Go usage meter or Scribe)</summary>
+          <div class="col" style="margin-top:6px">
+            <label class="field"><span>OpenCode API key</span><input type="password" bind:value={cfg.opencode_key} onchange={checkOc} placeholder="oc_sk_…" /></label>
+            <div class="row small">
+              <button class="ghost" onclick={() => openUrl("https://opencode.ai/console")}>OpenCode Console / balance</button>
+            </div>
+            <label class="field"><span>OpenCode CLI location, if it wasn't found</span><input bind:value={cfg.opencode_path} onchange={() => refreshOpencodeCli(true)} /></label>
+          </div>
+        </details>
+      {:else}
+        <label class="field"><span>OpenCode API key {#if ocCli?.path && !platform.mobile}<span class="muted">(optional — leave blank to use the signed-in CLI automatically)</span>{/if}</span><input type="password" bind:value={cfg.opencode_key} onchange={checkOc} placeholder="oc_sk_…" /></label>
+        <div class="row small">
+          {#if cfg.opencode_key?.trim()}<button onclick={checkOc}>Check key and usage</button>{/if}
+          <button class="ghost" onclick={() => openUrl("https://opencode.ai/console")}>OpenCode Console / balance</button>
+        </div>
+        {#if !platform.mobile}
+          <label class="field"><span>OpenCode CLI location, if it wasn't found</span><input bind:value={cfg.opencode_path} onchange={() => refreshOpencodeCli(true)} /></label>
+        {/if}
       {/if}
       {#if ocUsage}
         {#if ocUsage.go}
