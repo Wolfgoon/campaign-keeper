@@ -18,7 +18,9 @@
   let phase = $state("join"); // join, waiting, seated
   let addr = $state(cfg?.join_addr ?? "");
   let code = $state("");
-  let name = $state(cfg?.player_name ?? "");
+  const tvLink = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("tv") === "1";
+  let spectator = $state(tvLink);
+  let name = $state(tvLink ? "Living Room TV" : cfg?.player_name ?? "");
   let found = $state<any[]>([]);
   let scanning = $state(false);
   let error = $state("");
@@ -105,7 +107,7 @@
       // The host's welcome can get here first, so only move on if it hasn't.
       if (phase === "join") phase = "waiting";
       cfg.join_addr = addr;
-      cfg.player_name = name;
+      if (!tvLink) cfg.player_name = name;
       await call("set_config", { cfg: $state.snapshot(cfg) });
     } catch (e) {
       error = String(e);
@@ -140,6 +142,12 @@
   }
 
   const me = $derived(t?.table?.seats?.find((s: any) => s.id === you));
+  let assist = $state("");
+  const party = $derived([
+    ...(t?.host_character && !t.host_is_gm ? [{ character: t.host_character, badge: t.host_badge, connected: true, acted: t.table.host_action }] : []),
+    ...(t?.table?.seats ?? []).filter((s: any) => s.admitted && s.character),
+  ]);
+  const allies = $derived(party.filter((s) => s.connected && s.character !== me?.character));
   const offers = $derived(activities.filter((a) => !closedActivities.includes(a.id)));
   // One-tap actions: they fill the box, so nothing is sent that the player hasn't seen.
   const QUICK = [["👀 Look", "I take a careful look around."], ["👂 Listen", "I listen for a moment."], ["⏳ Wait", "I wait and watch."]];
@@ -152,6 +160,7 @@
     if (pass) {
       stopSpeaking();
       send({ t: "submit", pass });
+      assist = "";
       action = "";
       return;
     }
@@ -160,7 +169,9 @@
     // Their own punctuation wins; otherwise the mode decides how it's heard.
     const body = /^[>/"~]/.test(text) ? text : saying === "say" ? `"${text}"` : `> ${text}`;
     stopSpeaking();
-    send({ t: "submit", action: body });
+    const target = allies.find((s) => s.character === assist);
+    send({ t: "submit", action: body, ...(target && { assist: target.character }) });
+    assist = "";
     action = "";
   }
 
@@ -172,17 +183,21 @@
   /** The latest thing the GM said, for the Scene's captions. */
   const lastGm = $derived([...entries].reverse().find((e) => e.role === "assistant" && !e.ooc && !e.private)?.text ?? "");
 
+  const caption = $derived((stream || lastGm).trim().split(/\s+/).slice(-36).join(" "));
+
   /** "Talk"/"Attack"… tapped in the Scene: put it in the box, ready to read and lock in. */
   async function fromScene(text: string) {
-    let t = text.trim();
-    if (t.startsWith('"')) {
+    const t = text.trim();
+    if (action.trim()) {
+      // Preserve the draft's mode and keep the Scene's explicit speech/action marker.
+      action = action.trimEnd() + "\n" + t;
+    } else if (t.startsWith('"')) {
       saying = "say";
-      t = t.replace(/^"+|"+$/g, "");
+      action = t.replace(/^"+|"+$/g, "");
     } else {
       saying = "do";
-      t = t.replace(/^>\s*/, "");
+      action = t.replace(/^>\s*/, "");
     }
-    action = t;
     sideOpen = false;
     await tick();
     box?.focus();
@@ -274,7 +289,8 @@
 
 {#if phase === "join"}
   <div class="view"><div class="welcome">
-    <h1>Join a game</h1>
+    <h1>{spectator ? "📺 Living Room TV" : "Join a game"}</h1>
+    {#if spectator}<p>Join with the table code on a separate screen. Leave this seat unclaimed so players can act from their own devices.</p>{/if}
     <p class="muted">{platform.web ? "Play at your friend's table, right here in the browser. They run the game and the AI; you just need the join code they give you." : "Play at a friend's table. They run the game and the AI; you need their address and join code, and no Claude account of your own."}</p>
     <label class="field"><span>Your name</span><input bind:value={name} /></label>
     {#if !platform.web}
@@ -311,6 +327,22 @@
 {:else if phase === "waiting"}
   <div class="view"><div class="welcome"><h2>Waiting for the host to let you in…</h2><button onclick={exit}>Leave</button></div></div>
 {:else}
+  <div class="uplink" class:spectator>
+    <header class="telemetry">
+      <span class:lost={reconnecting}><i></i>{reconnecting ? "Reconnecting" : "Live"} · Round {(t?.table?.round ?? 0) + 1}</span>
+      <button class="small" aria-pressed={spectator} onclick={() => { spectator = !spectator; sideOpen = false; }}>
+        {spectator ? "← Player view" : "📺 TV / Spectator View"}
+      </button>
+    </header>
+    {#if spectator}
+      <SceneTV fill data={tilemap} />
+      <footer>
+        <div class="caption" aria-live="off">{caption || (busy ? "The GM is writing…" : "Waiting for the story to begin…")}</div>
+        <div class="squad" aria-label="Party readiness">
+          {#each party as s}{@render badge(s)}{:else}<span>Awaiting party</span>{/each}
+        </div>
+      </footer>
+    {:else}
   <div class="play">
     <div class="story">
       {#if tv && me?.character}<SceneTV data={tilemap} me={me?.character ?? ""} onAct={fromScene} entryText={lastGm} close={() => showTV(false)} />{/if}
@@ -342,6 +374,12 @@
         </div>
         <textarea rows="2" bind:this={box} bind:value={action} placeholder={'What do you do?   > act   "speak"   /status'} aria-label="Your action" onkeydown={(e) => { if (e.key === "Enter" && !e.shiftKey && !platform.mobile) { e.preventDefault(); submit(); } }}></textarea>
         <div class="row">
+          {#if me?.character && allies.length}
+            <select class="link" aria-label="Link your action with a teammate" bind:value={assist}>
+              <option value="">🤝 Link with…</option>
+              {#each allies as ally}<option value={ally.character}>{ally.character}</option>{/each}
+            </select>
+          {/if}
           <button class="primary" disabled={!me?.character} onclick={() => submit()}>Lock in</button>
           <button disabled={!me?.character} onclick={() => submit(true)}>Hold back this round</button>
           {#if !me?.character}<span class="small muted">Choose your character first.</span>
@@ -371,10 +409,13 @@
           {:else}
             <p class="small">You play <b>{me.character}</b>.</p>
           {/if}
+          <button class="narrow-only" onclick={() => (spectator = true)}>📺 TV / Spectator View</button>
           <h3>The party</h3>
+          {#if t?.host_character && !t.host_is_gm}{@render badge(party[0])}{/if}
           <div class="small">★ {t?.host}{t?.host_is_gm ? " (Game Master)" : t?.host_character ? ` as ${t.host_character}` : ""} {t?.table?.host_action || t?.table?.narration ? "✔" : ""}</div>
           {#each t?.table?.seats ?? [] as s}
-            {#if s.admitted}<div class="small">{s.connected ? "●" : "○"} {s.name}{s.character ? ` as ${s.character}` : ""} {s.acted ? "✔" : ""}</div>{/if}
+            {#if s.admitted && s.character}{@render badge(s)}
+            {:else if s.admitted}<div class="small muted">{s.name} · {s.connected ? "Watching / choosing" : "Offline"}</div>{/if}
           {/each}
           <h3>Table talk</h3>
           <p class="small muted">The AI never sees it.</p>
@@ -411,10 +452,43 @@
       </div>
     </aside>
   </div>
+    {/if}
+  </div>
 {/if}
 
-{#if openActivity}
+{#snippet badge(s: any)}
+  <div class="rank" class:offline={!s.connected} class:ready={s.connected && s.acted}>
+    <b>{s.character}</b>{#if !spectator && s.name}<span>{s.name}</span>{/if}
+    {#if s.badge}<span>{[`Lv ${s.badge.level}`, s.badge.class, s.badge.species].filter(Boolean).join(" / ")}</span>{/if}
+    <small><i></i>{!s.connected ? "Offline" : s.acted ? "Ready" : "Acting"}</small>
+  </div>
+{/snippet}
+
+{#if openActivity && !spectator}
   <Activity a={openActivity}
     submit={(text: string, id: number) => { openActivity = null; closedActivities.push(id); send({ t: "submit", action: text }); }}
     close={(id: number) => { openActivity = null; closedActivities.push(id); }} />
 {/if}
+
+<style>
+  .uplink { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); }
+  .spectator { position: fixed; inset: 0; z-index: 40; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  .telemetry, .squad, .rank { display: flex; align-items: center; gap: .6rem; }
+  .telemetry { justify-content: space-between; padding: .35rem 1rem; background: var(--panel); border-bottom: 1px solid var(--sys); }
+  .telemetry span, .rank small { font: 600 .75rem var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--sys); }
+  .telemetry .lost, .rank span { color: var(--gold); }
+  i { display: inline-block; width: .5em; height: .5em; border-radius: 50%; background: currentColor; box-shadow: 0 0 .65em currentColor; margin-right: .5em; }
+  .link { width: auto; max-width: 12rem; border-color: var(--sys); font-size: .85rem; }
+  footer { background: linear-gradient(110deg, var(--panel), var(--bg)); border-top: 1px solid var(--sys); padding: .7rem 3vw; }
+  .caption { font: 500 clamp(1rem, 1.75vw, 2.5rem)/1.35 var(--story); text-align: center; overflow-wrap: anywhere; max-height: 18vh; overflow: auto; }
+  .squad { flex-wrap: wrap; justify-content: center; max-height: 22vh; overflow: auto; margin-top: .65rem; }
+  .rank { flex-wrap: wrap; padding: .4rem .65rem; background: var(--panel); border-left: 2px solid var(--sys); font-size: .85rem; overflow-wrap: anywhere; }
+  .spectator .rank, .spectator .rank small { font-size: clamp(.8rem, 1.1vw, 1.6rem); }
+  .ready { border-color: var(--accent); }
+  .ready small { color: var(--accent); }
+  .offline, .offline small { color: var(--ink-2); border-color: currentColor; }
+  @media (prefers-reduced-motion: no-preference) {
+    .telemetry i, .rank:not(.offline, .ready) i { animation: signal 2s ease-in-out infinite; }
+    @keyframes signal { 50% { opacity: .45; } }
+  }
+</style>

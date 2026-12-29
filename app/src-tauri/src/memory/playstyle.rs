@@ -70,3 +70,72 @@ pub fn update(v: &Value) -> String {
     save(&list);
     format!("; playstyle {added}+ {reinforced}^ {weakened}v")
 }
+
+/// Director's Notes: one-tap player feedback on a GM reply ("More/Less like this") writes a clear
+/// habit straight into the playstyle notebook and softens its opposite.
+pub fn director_note(kind: &str, more: bool) -> Result<String, String> {
+    let (pos, neg, label) = match kind {
+        "detail" => (
+            "Prefers rich, concrete sensory descriptions and atmospheric detail",
+            "Prefers lean, fast-moving narration with minimal scene-setting prose",
+            "sensory detail",
+        ),
+        "pacing" => (
+            "Prefers brisk pacing that advances the plot quickly each turn",
+            "Prefers slow-burn pacing with room to linger in scenes",
+            "brisk pacing",
+        ),
+        "dialogue" => (
+            "Enjoys vivid, distinctive NPC voices and extended in-character dialogue",
+            "Prefers concise dialogue that gets to the point quickly",
+            "NPC dialogue",
+        ),
+        "brevity" => (
+            "Prefers concise, punchy GM replies rather than long walls of text",
+            "Enjoys expansive, novel-length GM replies",
+            "concise replies",
+        ),
+        "tension" => (
+            "Enjoys high stakes, danger, and sharp dramatic tension",
+            "Prefers a cozy, low-stakes adventure tone",
+            "dramatic tension",
+        ),
+        _ => return Err(format!("Unknown director's note kind: {kind}")),
+    };
+    let (want, opp) = if more { (pos, neg) } else { (neg, pos) };
+    let mut list = load();
+    apply_director_note(&mut list, want, opp);
+    save(&list);
+    Ok(format!("Noted: {} {}", if more { "more" } else { "less" }, label))
+}
+
+fn apply_director_note(list: &mut Vec<Habit>, want: &str, opp: &str) {
+    if let Some(h) = list.iter_mut().find(|h| h.text.eq_ignore_ascii_case(want)) {
+        h.strength = (h.strength + 0.15).min(1.0);
+    } else {
+        let id = format!("p{}", list.len() + 1);
+        list.push(Habit { id, text: want.to_string(), strength: 0.55 });
+    }
+    if let Some(h) = list.iter_mut().find(|h| h.text.eq_ignore_ascii_case(opp)) {
+        h.strength = (h.strength - 0.25).max(0.05);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn director_notes_reinforce_target_and_weaken_opposite() {
+        let mut list = Vec::new();
+        apply_director_note(&mut list, "Rich detail", "Lean prose");
+        assert_eq!(list.len(), 1);
+        assert!((list[0].strength - 0.55).abs() < 1e-6);
+        apply_director_note(&mut list, "Rich detail", "Lean prose");
+        assert!((list[0].strength - 0.70).abs() < 1e-6);
+        apply_director_note(&mut list, "Lean prose", "Rich detail");
+        assert_eq!(list.len(), 2);
+        assert!((list[0].strength - 0.45).abs() < 1e-6);
+        assert!((list[1].strength - 0.55).abs() < 1e-6);
+    }
+}

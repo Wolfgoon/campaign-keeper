@@ -108,6 +108,8 @@ pub struct Seat {
     #[serde(skip)]
     pub action: Option<String>,
     #[serde(skip)]
+    pub assist: Option<String>,
+    #[serde(skip)]
     pub token: String,
     #[serde(skip)]
     pub made: u32,
@@ -137,6 +139,7 @@ pub struct Inner {
 }
 
 pub struct Table {
+    game: Shared,
     pub code: String,
     pub port: u16,
     /// Where browsers join, when the host allows it.
@@ -147,6 +150,22 @@ pub struct Table {
     pub auto_admit: AtomicBool,
     pub stop: Arc<AtomicBool>,
     pub inner: Mutex<Inner>,
+}
+
+// Deliberately allowlist public identity fields. Never serialize a sheet into party state.
+fn badge(rules: &rpg::Rules, character: &str) -> Value {
+    if character.is_empty() || !rules.enabled {
+        return Value::Null;
+    }
+    if rules.is_ad() {
+        let Some(key) = rules.ad.sheet_key(character) else { return Value::Null };
+        let sheet = &rules.ad.sheets[&key];
+        let title = |kind| sheet.shown_name(kind, None, &rules.ad.defs);
+        json!({ "level": sheet.level, "class": sheet.cls.as_ref().map(|_| title("class")), "species": title("species") })
+    } else {
+        rules.sheets.iter().find(|(k, _)| k.eq_ignore_ascii_case(character))
+            .map(|(_, sheet)| json!({ "level": sheet.level, "class": sheet.class })).unwrap_or_default()
+    }
 }
 
 impl Table {
@@ -170,12 +189,24 @@ impl Table {
     }
 
     pub fn state(&self) -> Value {
-        let g = self.inner.lock().map(|g| {
+        let mut g = self.inner.lock().map(|g| {
             json!({
                 "seats": g.seats, "round": g.round, "talk": g.talk,
                 "host_action": g.host_action.is_some(), "narration": g.narration.is_some()
             })
         }).unwrap_or_default();
+        let host = self.host_character.lock().map(|c| c.clone()).unwrap_or_default();
+        let mut host_badge = Value::Null;
+        if let Ok(game) = self.game.lock() {
+            if let Some(seats) = g["seats"].as_array_mut() {
+                for seat in seats.iter_mut().filter(|s| s["admitted"] == true) {
+                    seat["badge"] = badge(&game.rules, seat["character"].as_str().unwrap_or(""));
+                }
+            }
+            if !self.host_is_gm {
+                host_badge = badge(&game.rules, &host);
+            }
+        }
         // One paste carries the address, the port and the code; over Tailscale the address is the
         // host's Tailscale name, which MagicDNS resolves for anyone in the same tailnet.
         let routes = super::pair::routes(self.port, &self.code);
@@ -190,7 +221,7 @@ impl Table {
             "code": self.code, "host": self.host_name, "host_is_gm": self.host_is_gm, "port": self.port,
             "web_port": self.web_port, "address": super::local_ip().map(|ip| ip.to_string()),
             "pairing": pairing,
-            "host_character": self.host_character.lock().map(|c| c.clone()).unwrap_or_default(),
+            "host_character": host, "host_badge": host_badge,
             "auto_admit": self.auto_admit.load(Ordering::Relaxed), "table": g,
         })
     }
@@ -258,7 +289,8 @@ fn safe_entries(st: &Shared, table: &Table) -> Vec<Value> {
 fn table_for(st: &Shared, t: &Table, character: &str, you: u64, fresh: bool) -> Value {
     let (sheet, activities, busy, labels, maps, note, dir) = match st.lock() {
         Ok(s) => (
-            s.rules.view(character),
+            // AD's single-sheet fallback is for solo play, never for an unclaimed seat.
+            if character.is_empty() { None } else { s.rules.view(character) },
             s.session.activities.iter().filter(|a| a["for"].as_str().is_none_or(|f| f.eq_ignore_ascii_case(character))).cloned().collect::<Vec<_>>(),
             s.busy,
             s.rules.labels.clone(),
@@ -306,6 +338,11 @@ pub fn host_note(app: &dyn Host, st: &Shared, t: Option<&Arc<Table>>, text: &str
 pub fn sync(st: &Shared, t: &Arc<Table>) {
     let entries = safe_entries(st, t);
     t.broadcast(&json!({ "t": "transcript", "entries": entries }));
+    sync_seats(st, t);
+}
+
+// Readiness changes should not replace an in-progress story stream with the previous transcript.
+fn sync_seats(st: &Shared, t: &Arc<Table>) {
     let seats: Vec<(Option<Tx<Value>>, String, u64)> = t.inner.lock().map(|g| g.seats.iter().filter(|s| s.admitted).map(|s| (s.tx.clone(), s.character.clone(), s.id)).collect()).unwrap_or_default();
     for (tx, c, id) in seats {
         if let Some(tx) = tx {
@@ -361,6 +398,8 @@ pub fn try_round(app: &dyn Host, st: &Shared, t: &Arc<Table>, force: bool) -> Re
     let (text, actions) = {
         let mut g = t.inner.lock().map_err(|_| "table lost")?;
         if !force && !ready(t, &g) {
+            drop(g);
+            sync_seats(st, t);
             return Ok(false);
         }
         if g.host_action.is_none() && g.narration.is_none() && !g.seats.iter().any(|s| s.action.is_some() || s.passed) {
@@ -378,10 +417,15 @@ pub fn try_round(app: &dyn Host, st: &Shared, t: &Arc<Table>, force: bool) -> Re
                 None => x.push_str(&format!("<absent character=\"{}\"/>\n", esc(&hc))),
             }
         }
+        let party: Vec<_> = g.seats.iter().filter(|s| s.admitted && s.connected && !s.character.is_empty())
+            .map(|s| s.character.clone()).collect();
         for s in g.seats.iter_mut().filter(|s| s.admitted && !s.character.is_empty()) {
+            // Recheck at round close in case a teammate left or changed character.
+            let assist = s.assist.take().filter(|c| c != &s.character && (party.contains(c) || (!t.host_is_gm && c == &hc)));
             match s.action.take() {
                 Some(a) => {
-                    x.push_str(&format!("<action character=\"{}\" player=\"{}\">{}</action>\n", esc(&s.character), esc(&s.name), esc(&a)));
+                    let link = assist.map(|c| format!(" assist=\"{}\"", esc(&c))).unwrap_or_default();
+                    x.push_str(&format!("<action character=\"{}\" player=\"{}\"{link}>{}</action>\n", esc(&s.character), esc(&s.name), esc(&a)));
                     actions.push((s.character.clone(), a));
                 }
                 None if s.passed => x.push_str(&format!("<action character=\"{}\" player=\"{}\" pass=\"true\"/>\n", esc(&s.character), esc(&s.name))),
@@ -397,7 +441,9 @@ pub fn try_round(app: &dyn Host, st: &Shared, t: &Arc<Table>, force: bool) -> Re
         g.round += 1;
         (x, actions)
     };
-    app.round(st, text, actions)?;
+    let result = app.round(st, text, actions);
+    sync_seats(st, t);
+    result?;
     notify(app);
     Ok(true)
 }
@@ -566,6 +612,10 @@ fn welcome(st: &Shared, t: &Arc<Table>, id: u64) {
     if let Some((Some(tx), character)) = c {
         let _ = tx.send(json!({ "t": "transcript", "entries": safe_entries(st, t) }));
         let _ = tx.send(table_for(st, t, &character, id, true));
+        // Existing screens also need the returning player's connection status.
+        if !character.is_empty() {
+            sync_seats(st, t);
+        }
     }
 }
 
@@ -613,6 +663,9 @@ fn handle(app: &dyn Host, st: &Shared, t: &Arc<Table>, id: u64, msg: &Value) {
         "spend" => {
             // Only ever on the player's own character.
             let character = t.inner.lock().ok().and_then(|g| g.seats.iter().find(|s| s.id == id).map(|s| s.character.clone())).unwrap_or_default();
+            if character.is_empty() {
+                return;
+            }
             let (kind, name) = (msg["kind"].as_str().unwrap_or(""), msg["name"].as_str().unwrap_or(""));
             if let Err(e) = spend(st, &character, kind, name) {
                 if let Ok(g) = t.inner.lock() {
@@ -622,6 +675,7 @@ fn handle(app: &dyn Host, st: &Shared, t: &Arc<Table>, id: u64, msg: &Value) {
                 }
             }
             sync(st, t);
+            notify(app);
         }
         "submit" => {
             let action: String = msg["action"].as_str().unwrap_or("").chars().take(MAX_ACTION).collect();
@@ -646,11 +700,11 @@ fn handle(app: &dyn Host, st: &Shared, t: &Arc<Table>, id: u64, msg: &Value) {
                     s.passed = pass;
                     s.acted = true;
                     s.action = (!pass).then_some(action);
+                    s.assist = msg["assist"].as_str().filter(|c| !pass && !c.is_empty() && c.chars().count() <= 60).map(str::to_owned);
                 }
             }
             notify(app);
             let _ = try_round(app, st, t, false);
-            sync(st, t);
         }
         "talk" => {
             let text: String = msg["text"].as_str().unwrap_or("").chars().take(1000).collect();
@@ -715,6 +769,7 @@ pub fn claim_host(app: &dyn Host, st: &Shared, t: &Arc<Table>, character: &str, 
     let character = clean_name(character, 60);
     if character.is_empty() {
         *t.host_character.lock().map_err(|_| "table lost")? = String::new();
+        sync_seats(st, t);
         notify(app);
         return Ok(());
     }
@@ -767,6 +822,7 @@ fn open_at(app: Arc<dyn Host>, st: Shared, host_name: String, host_is_gm: bool, 
         None => None,
     };
     let t = Arc::new(Table {
+        game: st.clone(),
         code: new_code()?,
         port: listener.local_addr().map(|a| a.port()).unwrap_or(port),
         web_port: pages.as_ref().and_then(|l| l.local_addr().ok()).map(|a| a.port()),

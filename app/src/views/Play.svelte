@@ -37,6 +37,10 @@
   let scrolledUp = $state(false);
   let openActivity = $state<any>(null);
   let gmChat = $state(false);
+  let focusMode = $state(typeof localStorage !== "undefined" && localStorage.getItem("ck-focus") === "1");
+  let paletteOpen = $state(false);
+  let paletteQuery = $state("");
+  let paletteInput = $state<HTMLInputElement>();
   // On a narrow screen the side panel is a full-screen sheet, opened from the composer.
   let sideOpen = $state(false);
   // The Scene: the picture map in 3-D, as a "TV" above the story. Remembered between visits.
@@ -44,7 +48,28 @@
   let sceneData = $state<any>(null);
   let box = $state<HTMLTextAreaElement>();
 
-  const MODES = [["do", "> Do"], ["say", '" Say'], ["story", "~ Story"], ["ooc", "? OOC"]];
+  const MODES = [["do", "> Do"], ["say", '" Say'], ["story", "~ Story"], ["ooc", "? OOC"], ["declare", "! Declare"]];
+
+  function toggleFocus() {
+    focusMode = !focusMode;
+    try { localStorage.setItem("ck-focus", focusMode ? "1" : "0"); } catch {}
+  }
+
+  async function openPalette() {
+    paletteQuery = "";
+    paletteOpen = true;
+    await tick();
+    paletteInput?.focus();
+  }
+
+  async function onDirectorNote(kind: string, more: boolean) {
+    try {
+      const msg = await call<string>("director_note", { kind, more });
+      toast(msg);
+    } catch (e) {
+      toast(e);
+    }
+  }
   // Out of character: the GM answers plainly and the story stays exactly where it was. These fill
   // the box rather than send, so nothing goes that the player hasn't read.
   const OOC_ASKS = [
@@ -102,7 +127,8 @@
   function compose() {
     const t = input.trim();
     if (!t) return "";
-    if (t.startsWith("/") || t.startsWith(">") || t.startsWith('"') || t.startsWith("~") || t.startsWith("?")) return t;
+    if (t.startsWith("/") || t.startsWith(">") || t.startsWith('"') || t.startsWith("~") || t.startsWith("?") || t.startsWith("! ")) return t;
+    if (mode === "declare") return `! ${t}`;
     if (mode === "ooc") return `? ${t}`;
     if (mode === "say") return `"${t}"`;
     if (mode === "story") return `~ ${t}`;
@@ -114,9 +140,8 @@
     if (!body) return;
     if (text === undefined) input = "";
     stopSpeaking();
-    // A question asked out of character goes to the GM alone: it isn't a move at the table, so it
-    // never joins the round.
-    const ooc = body.startsWith("?") || body.startsWith("/ooc");
+    // A question asked out of character or a player-authored canon declaration stays outside table rounds.
+    const ooc = body.startsWith("?") || body.startsWith("/ooc") || body.startsWith("! ") || body.startsWith("/declare ");
     try {
       if (gmChat) await call("send_text", { text: body, private: true });
       else if (table && !ooc && !body.startsWith("/")) {
@@ -176,21 +201,52 @@
   /** The latest thing the GM said in the story, for the Scene's captions. */
   const lastGm = $derived([...entries].reverse().find((e) => e.role === "assistant" && !e.ooc && !e.private)?.text ?? "");
 
-  /** "Talk"/"Attack"… tapped in the Scene: put it in the box, ready to read and send. */
+  /** "Talk"/"Attack"… tapped in the Scene: put it in the box, appending safely if a draft exists. */
   async function fromScene(text: string) {
     let t = text.trim();
-    if (t.startsWith('"')) {
-      mode = "say";
-      t = t.replace(/^"+|"+$/g, "");
+    const existing = input.trim();
+    if (existing) {
+      input = `${existing}${existing.endsWith(".") || existing.endsWith(";") ? " " : "; "}${t}`;
+      toast("Appended Scene action to your draft.");
     } else {
-      mode = "do";
-      t = t.replace(/^>\s*/, "");
+      if (t.startsWith('"')) {
+        mode = "say";
+        t = t.replace(/^"+|"+$/g, "");
+      } else {
+        mode = "do";
+        t = t.replace(/^>\s*/, "");
+      }
+      input = t;
     }
-    input = t;
     sideOpen = false;
     await tick();
     box?.focus();
     box?.setSelectionRange(input.length, input.length);
+  }
+
+  const paletteItems = $derived.by(() => {
+    const all = [
+      { id: "focus", icon: "🎯", label: focusMode ? "Exit Focus Mode" : "Enter Focus Mode", hint: "⌘⇧F", run: () => toggleFocus() },
+      { id: "tv", icon: "🎬", label: tv ? "Hide 3-D Scene above story" : "Show 3-D Scene above story", hint: "", run: () => showTV(!tv) },
+      { id: "save", icon: "💾", label: "Save campaign checkpoint (/save)", hint: "⌘S", run: () => !busy && send("/save") },
+      { id: "retry", icon: "↻", label: "Retry last GM reply (/retry)", hint: "", run: () => !busy && entries.length && send("/retry") },
+      { id: "undo", icon: "↺", label: "Undo last turn & rewind Scene (/undo)", hint: "", run: () => !busy && entries.length && send("/undo") },
+      { id: "continue", icon: "▶", label: "Continue story (/continue)", hint: "", run: () => !busy && send("/continue") },
+      { id: "scene", icon: "🌄", label: "Re-describe the scene (/scene)", hint: "", run: () => !busy && send("/scene") },
+      { id: "declare", icon: "✦", label: "Declare player-authored canon (! Declare)", hint: "⌘5", run: () => { mode = "declare"; tick().then(() => box?.focus()); } },
+      { id: "party", icon: "👥", label: "Open Party & shared notes", hint: "", run: () => go("party") },
+      { id: "scribe", icon: "✏", label: "Open Scribe (edit campaign files)", hint: "", run: () => go("host:scribe") },
+      { id: "ledger", icon: "📒", label: "Open Ledger (bookkeeping)", hint: "", run: () => go("host:ledger") },
+      { id: "copy", icon: "📋", label: "Copy whole game for another chat", hint: "", run: () => copyGame() },
+      { id: "end", icon: "📦", label: "Archive chat & return to start screen", hint: "", run: () => entries.length && endChat() },
+    ];
+    const q = paletteQuery.trim().toLowerCase();
+    return q ? all.filter((x) => x.label.toLowerCase().includes(q)) : all;
+  });
+
+  function runPaletteItem(item: { run: () => any }) {
+    paletteOpen = false;
+    item.run();
   }
 
   async function copyGame() {
@@ -202,14 +258,20 @@
     refresh(true);
     loadSide();
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
-        if (e.key === "1") { e.preventDefault(); mode = "do"; box?.focus(); }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        toggleFocus();
+      } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
+        if (e.key.toLowerCase() === "k") { e.preventDefault(); if (paletteOpen) paletteOpen = false; else openPalette(); }
+        else if (e.key === "1") { e.preventDefault(); mode = "do"; box?.focus(); }
         else if (e.key === "2") { e.preventDefault(); mode = "say"; box?.focus(); }
         else if (e.key === "3") { e.preventDefault(); mode = "story"; box?.focus(); }
         else if (e.key === "4") { e.preventDefault(); mode = "ooc"; box?.focus(); }
+        else if (e.key === "5") { e.preventDefault(); mode = "declare"; box?.focus(); }
         else if (e.key.toLowerCase() === "s") { e.preventDefault(); if (!busy) send("/save"); }
       } else if (e.key === "Escape") {
-        if (sideOpen) sideOpen = false;
+        if (paletteOpen) paletteOpen = false;
+        else if (sideOpen) sideOpen = false;
       }
     };
     window.addEventListener("keydown", onKey);
@@ -253,7 +315,7 @@
   const hostPlays = $derived<string | null>(table && !table.host_is_gm ? (table.host_character ?? "") : null);
 </script>
 
-<div class="play">
+<div class="play" class:focus-mode={focusMode}>
   <div class="story">
     {#if tv}<SceneTV data={sceneData} me={hostPlays ?? ""} onAct={fromScene} entryText={lastGm} close={() => showTV(false)} />{/if}
     <div class="log-wrap">
@@ -274,7 +336,7 @@
           </div>
         {/if}
         {#each entries as e (e.idx)}
-          {#if !e.private || gmChat}<Entry {e} speak={(x: any) => speakEntry(x.text, x.voices, cfg.tts_speed)} />{/if}
+          {#if !e.private || gmChat}<Entry {e} speak={(x: any) => speakEntry(x.text, x.voices, cfg.tts_speed)} {onDirectorNote} />{/if}
         {/each}
         {#if stream}<div class="msg-gm">{@html md(stream)}</div>{/if}
         {#if busy && !stream}<div class="msg-note thinking">{status || "The Game Master is writing…"}</div>{/if}
@@ -290,23 +352,33 @@
           {#each MODES as [id, name]}
             <button
               class:on={mode === id}
-              title={id === "ooc" ? "Ask out of character: confirm what's true, ask for more detail, or say what may not change" : undefined}
+              class:declare-mode={id === "declare"}
+              title={id === "ooc" ? "Ask out of character: confirm what's true, ask for more detail, or say what may not change" : id === "declare" ? "Declare player-authored canon: pin a world or character fact directly to Pinned Memory" : undefined}
               onclick={() => (mode = id)}>{name}</button>
           {/each}
           <span class="grow"></span>
           {#if table?.host_is_gm}<label class="row small"><input type="checkbox" bind:checked={gmChat} /> 🔒 GM chat</label>{/if}
           <button class="ghost small" disabled={busy || !entries.length} title="Discard the GM's last reply and get a new one. Checks stand." onclick={() => send("/retry")}>↻ Retry</button>
-          <button class="ghost small" disabled={busy || !entries.length} title="Remove your last message and the GM's reply" onclick={() => send("/undo")}>↺ Undo</button>
-          <button class="ghost small" disabled={busy} onclick={() => send("/continue")}>Continue</button>
-          <button class="ghost small" disabled={busy} title="Ask the GM to set the scene again" onclick={() => send("/scene")}>Scene</button>
-          <button class="ghost small" class:on={tv} aria-pressed={tv} title="Show the story in 3-D above the log" onclick={() => showTV(!tv)}>🎬 3-D</button>
-          <button class="ghost small" disabled={busy} onclick={() => send("/save")}>💾 /save</button>
-          <button class="ghost small" onclick={() => go("party")}>👥 Party</button>
-          <button class="ghost small" onclick={() => go("host:scribe")}>✏ Scribe</button>
-          <button class="ghost small" title="Fix inventory, money and health outside the story" onclick={() => go("host:ledger")}>📒 Ledger</button>
+          <button class="ghost small" disabled={busy || !entries.length} title="Remove your last message and the GM's reply (rewinds Scene too)" onclick={() => send("/undo")}>↺ Undo</button>
+          {#if !focusMode}
+            <button class="ghost small" disabled={busy} onclick={() => send("/continue")}>Continue</button>
+            <button class="ghost small" disabled={busy} title="Ask the GM to set the scene again" onclick={() => send("/scene")}>Scene</button>
+            <button class="ghost small" class:on={tv} aria-pressed={tv} title="Show the story in 3-D above the log" onclick={() => showTV(!tv)}>🎬 3-D</button>
+            <button class="ghost small" disabled={busy} onclick={() => send("/save")}>💾 /save</button>
+            <button class="ghost small" onclick={() => go("party")}>👥 Party</button>
+            <button class="ghost small" onclick={() => go("host:scribe")}>✏ Scribe</button>
+            <button class="ghost small" title="Fix inventory, money and health outside the story" onclick={() => go("host:ledger")}>📒 Ledger</button>
+          {/if}
+          <button class="ghost small" class:on={focusMode} aria-pressed={focusMode} title="Focus Mode: hide side panel and secondary controls (⌘⇧F)" onclick={toggleFocus}>🎯 {focusMode ? "Unfocus" : "Focus"}</button>
+          <button class="ghost small" title="Command Palette (⌘K)" onclick={openPalette}>⌘K</button>
           <button class="small narrow-only" onclick={() => { sideOpen = true; loadSide(); }}>☰ Status, map, music…</button>
           {#if busy}<button class="small danger" onclick={() => call("stop_turn")}>⏹ Stop</button>{/if}
         </div>
+        {#if mode === "declare"}
+          <div class="row small" role="note" style="color:var(--gold)">
+            <span>✦ Player-authored canon — pinned straight to Pinned Memory so the GM honours it as established fact.</span>
+          </div>
+        {/if}
         {#if mode === "ooc"}
           <div class="row" role="group" aria-label="Out-of-character asks">
             <span class="small muted">Out of character:</span>
@@ -322,7 +394,7 @@
           </div>
         {/if}
         <div class="send-row">
-          <textarea rows="2" bind:this={box} bind:value={input} onkeydown={keydown} placeholder={mode === "ooc" ? "Ask out of character: confirm, more detail, no retcons" : 'What do you do?   > act   "speak"   ~ narrate   ? ask   /help'} aria-label="Your action"></textarea>
+          <textarea rows="2" bind:this={box} bind:value={input} onkeydown={keydown} placeholder={mode === "declare" ? "Declare a canon fact (e.g. I know a fence at the docks named Marnie)" : mode === "ooc" ? "Ask out of character: confirm, more detail, no retcons" : 'What do you do?   > act   "speak"   ~ narrate   ? ask   ! declare   ⌘K'} aria-label="Your action"></textarea>
           <button class="primary narrow-only" disabled={!input.trim()} onclick={() => send()}>Send</button>
         </div>
         <div class="row small muted">
@@ -402,4 +474,30 @@
   <Activity a={openActivity}
     submit={async (text: string, id: number) => { openActivity = null; await call("activity_close", { id }); await send(text); }}
     close={async (id: number) => { openActivity = null; await call("activity_close", { id }); await refresh(); }} />
+{/if}
+
+{#if paletteOpen}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+  <div class="modal-back" onclick={(e) => { if (e.target === e.currentTarget) paletteOpen = false; }}>
+    <div class="card col palette" role="dialog" aria-label="Command palette">
+      <input
+        bind:this={paletteInput}
+        bind:value={paletteQuery}
+        placeholder="Type a command… (Esc to close)"
+        onkeydown={(e) => {
+          if (e.key === "Enter" && paletteItems.length) { e.preventDefault(); runPaletteItem(paletteItems[0]); }
+          else if (e.key === "Escape") paletteOpen = false;
+        }}
+      />
+      <div class="palette-list">
+        {#each paletteItems as item (item.id)}
+          <button class="palette-item" onclick={() => runPaletteItem(item)}>
+            <span>{item.icon} {item.label}</span>
+            {#if item.hint}<kbd>{item.hint}</kbd>{/if}
+          </button>
+        {/each}
+        {#if !paletteItems.length}<div class="small muted" style="padding:8px">No matching commands.</div>{/if}
+      </div>
+    </div>
+  </div>
 {/if}

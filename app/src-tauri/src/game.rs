@@ -161,6 +161,18 @@ pub fn send(app: &AppHandle, st: &Shared, typed: &str, label: Option<String>, pr
     let actions = vec![(String::new(), typed.to_string())];
     let mut s = st.lock().map_err(|_| "state lost")?;
     let dir = s.dir.clone().ok_or("No campaign is open.")?;
+    let trimmed = typed.trim();
+    if !private && (trimmed.starts_with("! ") || trimmed.starts_with("/declare ")) {
+        let fact = trimmed.strip_prefix("! ").or_else(|| trimmed.strip_prefix("/declare ")).unwrap_or("").trim();
+        if fact.is_empty() {
+            return Err("Write a fact to declare as canon.".into());
+        }
+        declare_canon(&dir, &mut s, fact)?;
+        drop(s);
+        emit(app, "entry", json!(null));
+        note(app, "Canon declared and pinned to memory.");
+        return Ok(());
+    }
     if !typed.starts_with("/") || !matches!(typed.split_whitespace().next(), Some("/retry" | "/undo")) {
         if let Some(r) = local_command(&dir, &mut s, typed) {
             let msg = r?;
@@ -179,6 +191,25 @@ pub fn send(app: &AppHandle, st: &Shared, typed: &str, label: Option<String>, pr
     s.busy = true;
     drop(s);
     spawn_turn(app.clone(), st.clone(), pending);
+    Ok(())
+}
+
+/// `! Declare` — player-authored canon: pins a world or character fact to `05_Memory/pinned_memory.md`
+/// and records a Canon card in the story so the GM honours it on future turns.
+fn declare_canon(dir: &Path, s: &mut State, fact: &str) -> Result<(), String> {
+    let p = "05_Memory/pinned_memory.md";
+    let mut f = std::fs::read_to_string(dir.join(p)).unwrap_or_default();
+    if !f.is_empty() && !f.ends_with('\n') {
+        f.push('\n');
+    }
+    f.push_str(&format!("- [Canon] {fact}\n"));
+    campaign::write(dir, p, &f)?;
+    let mut e = Entry::text("system", &format!("[Player-authored canon — treat as established fact in the world]: {fact}"));
+    e.display = Some(fact.to_string());
+    e.label = Some("Canon".to_string());
+    e.extra.insert("canon".into(), json!(true));
+    s.session.entries.push(e);
+    chat::save(dir, &s.session)?;
     Ok(())
 }
 
@@ -258,6 +289,7 @@ fn rewind(dir: &Path, s: &mut State, keep_user: bool) -> Result<Option<usize>, S
         s.rules = if keep_user { snap.after_checks } else { snap.before };
         rpg::save(dir, &s.rules)?;
     }
+    crate::tilemap::restore_snapshot(dir, last_u);
     memory::forget_turn(dir, last_u);
     s.session.entries.truncate(if keep_user { last_u + 1 } else { last_u });
     s.session.condensed.upto = s.session.condensed.upto.min(s.session.entries.len());
@@ -285,6 +317,7 @@ fn run_turn(app: &AppHandle, st: &Shared, p: &Pending) -> Result<(), String> {
         chat::save(&dir, &s.session)?;
         // Never emit holding the lock: a table's listener needs it, and would wait forever.
         drop(s);
+        emit(app, "tilemap", json!(null));
         if undo {
             emit(app, "entry", json!(null));
             return Ok(());
@@ -450,6 +483,7 @@ fn run_turn(app: &AppHandle, st: &Shared, p: &Pending) -> Result<(), String> {
 
     emit(app, "entry", json!({ "seconds": t0.elapsed().as_secs_f32() }));
     if cfg.tilemap_enabled && !ooc {
+        crate::tilemap::save_snapshot(&dir, last_user_idx);
         redraw_tilemap(app, &cfg, &dir, player.clone(), parsed.display.clone());
     }
     if cfg.ledger_auto && !ooc && !p.private {
@@ -1147,5 +1181,27 @@ mod tests {
         for must in ["no narration", "no checks", "never change", "is canon", "resumes exactly"] {
             assert!(OOC_BLOCK.contains(must), "the block no longer says: {must}");
         }
+    }
+
+    #[test]
+    fn declare_canon_pins_memory_and_records_entry() {
+        let (mut s, d) = state(&[]);
+        declare_canon(&d, &mut s, "I know a fence at the docks named Marnie.").unwrap();
+        let mem = std::fs::read_to_string(d.join("05_Memory/pinned_memory.md")).unwrap();
+        assert!(mem.contains("- [Canon] I know a fence at the docks named Marnie."));
+        assert_eq!(s.session.entries.len(), 1);
+        assert!(s.session.entries[0].flag("canon"));
+        assert_eq!(s.session.entries[0].display.as_deref(), Some("I know a fence at the docks named Marnie."));
+    }
+
+    #[test]
+    fn rewind_restores_tilemap_snapshot() {
+        let (mut s, d) = state(&["user", "assistant"]);
+        crate::tilemap::apply(&d, "new stone Vault\ntoken hero 4 4 Wren").unwrap();
+        crate::tilemap::save_snapshot(&d, 0);
+        crate::tilemap::apply(&d, "token monster 5 4 Dragon").unwrap();
+        assert_eq!(crate::tilemap::current(&d).unwrap().tokens.len(), 2);
+        rewind(&d, &mut s, false).unwrap();
+        assert_eq!(crate::tilemap::current(&d).unwrap().tokens.len(), 1);
     }
 }

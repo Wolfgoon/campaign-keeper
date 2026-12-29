@@ -79,7 +79,7 @@ const VOICES: Record<string, Voice> = {
 };
 
 /** The same noise every time: a small fixed generator, not a random source. */
-function noiseBuffer(ctx: AudioContext, seconds: number) {
+export function noiseBuffer(ctx: AudioContext, seconds: number) {
   const buf = ctx.createBuffer(1, Math.max(1, Math.floor(ctx.sampleRate * seconds)), ctx.sampleRate);
   const d = buf.getChannelData(0);
   let x = 1;
@@ -112,14 +112,32 @@ class Player {
   amb: { gain: GainNode; nodes: AudioScheduledSourceNode[] } | null = null;
   title = $state("");
   ambienceName = $state("");
-  volume = 0.5;
-  muted = false;
+  volume = $state(0.5);
+  muted = $state(false);
+  private duckBus: GainNode | null = null;
+  private duckUntil = 0;
+  private depth = 0;
+
+  /** Fraction of the mix to remove. Overlapping cues hold the deepest dip until both end. */
+  duck(amount: number, durationMs: number) {
+    if (!this.ctx || !this.duckBus || !Number.isFinite(amount) || !Number.isFinite(durationMs) || amount <= 0 || durationMs <= 0) return;
+    const now = this.ctx.currentTime;
+    this.depth = Math.max(now < this.duckUntil ? this.depth : 0, Math.min(1, amount));
+    this.duckUntil = Math.max(this.duckUntil, now + durationMs / 1000);
+    const gain = this.duckBus.gain;
+    const current = gain.value;
+    gain.cancelScheduledValues(now);
+    gain.setValueAtTime(current, now);
+    gain.setTargetAtTime(1 - this.depth, now, 0.015);
+    gain.setTargetAtTime(1, this.duckUntil, 0.14);
+  }
 
   private ensure() {
     if (!this.ctx) {
       const ctx = (this.ctx = new AudioContext());
       this.master = ctx.createGain();
-      this.master.connect(ctx.destination);
+      this.duckBus = ctx.createGain();
+      this.master.connect(this.duckBus).connect(ctx.destination);
       this.dry = ctx.createGain();
       this.dry.connect(this.master);
       // A hall built from a fixed decay, so the room is the same every time.

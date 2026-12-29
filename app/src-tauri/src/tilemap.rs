@@ -669,6 +669,57 @@ pub struct Note {
 }
 
 pub const MAX_NOTES: usize = 60;
+pub const MAX_SNAPSHOTS: usize = 24;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Snapshot {
+    pub idx: usize,
+    pub area: Option<Area>,
+    pub notes: Vec<Note>,
+}
+
+fn snapshots_path(dir: &Path) -> PathBuf {
+    folder(dir).join("_snapshots.json")
+}
+
+fn load_snapshots(dir: &Path) -> Vec<Snapshot> {
+    std::fs::read_to_string(snapshots_path(dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+/// Capture the current area and notes before turn `idx` updates the picture map, so `/undo`
+/// rewinds the 3-D Scene and picture map right alongside the story and RPG state.
+pub fn save_snapshot(dir: &Path, idx: usize) {
+    let mut list = load_snapshots(dir);
+    list.retain(|s| s.idx != idx);
+    list.push(Snapshot { idx, area: current(dir), notes: notes(dir) });
+    if list.len() > MAX_SNAPSHOTS {
+        let drop_n = list.len() - MAX_SNAPSHOTS;
+        list.drain(..drop_n);
+    }
+    let _ = atomic_write(&snapshots_path(dir), serde_json::to_string(&list).unwrap_or_default().as_bytes());
+}
+
+/// Restore the picture map and 3-D Scene to how they looked before turn `idx`.
+pub fn restore_snapshot(dir: &Path, idx: usize) -> bool {
+    let mut list = load_snapshots(dir);
+    let Some(pos) = list.iter().rposition(|s| s.idx == idx) else {
+        return false;
+    };
+    let snap = list[pos].clone();
+    list.retain(|s| s.idx < idx);
+    let _ = atomic_write(&snapshots_path(dir), serde_json::to_string(&list).unwrap_or_default().as_bytes());
+    match snap.area {
+        Some(mut a) => {
+            a.fix();
+            let _ = store(dir, &a);
+        }
+        None => {
+            let _ = std::fs::remove_file(folder(dir).join("_current.txt"));
+        }
+    }
+    let _ = atomic_write(&folder(dir).join("_notes.json"), serde_json::to_string(&snap.notes).unwrap_or_default().as_bytes());
+    true
+}
 
 fn notes(dir: &Path) -> Vec<Note> {
     std::fs::read_to_string(folder(dir).join("_notes.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
@@ -1165,5 +1216,22 @@ note +20 gold").unwrap();
             let a = current(&d).unwrap();
             assert!(!a.setting.is_empty() && a.props.len() >= 5 && !a.acts.is_empty() && a.tokens.values().any(|t| !t.look.is_empty()));
         }
+    }
+
+    #[test]
+    fn snapshots_save_and_restore_previous_area_and_notes() {
+        let d = camp();
+        apply(&d, "new grass Courtyard\ntoken hero 5 5 Wren\nnote Arrived at dusk").unwrap();
+        save_snapshot(&d, 4);
+        apply(&d, "token hero 10 10 Wren\ntoken enemy 11 10 Bandit\nnote Ambush!").unwrap();
+        assert_eq!(current(&d).unwrap().tokens.len(), 2);
+        assert_eq!(notes(&d).len(), 2);
+        assert!(restore_snapshot(&d, 4));
+        let restored = current(&d).unwrap();
+        assert_eq!(restored.name, "Courtyard");
+        assert_eq!(restored.tokens.len(), 1);
+        assert_eq!(restored.tokens["Wren"].x, 5);
+        assert_eq!(notes(&d).len(), 1);
+        assert!(!restore_snapshot(&d, 4));
     }
 }

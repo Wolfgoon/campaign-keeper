@@ -5,6 +5,8 @@
   import { actionsFor, type Action } from "../scene/lexicon";
   import { compileWorld, makeWalk } from "../scene/world";
   import { createControls, type SceneControls } from "../scene/controls";
+  import { SceneAudio } from "../scene/audio";
+  import { music } from "../lib/music.svelte";
   import { createDirector, type SceneDirector } from "../scene/director";
   import { createFallback } from "../scene/fallback";
 
@@ -86,7 +88,15 @@
   let engine: SceneEngine | null = null;
   let canvas: HTMLCanvasElement | null = null;
   let controls: SceneControls | null = null;
-  const director: SceneDirector = createDirector({ reducedMotion: reduced });
+  let soundOn = $state(store.get("sound", reduced ? "0" : "1") === "1");
+  let soundCaption = $state("");
+  let captionTimer: ReturnType<typeof setTimeout>;
+  const audio = new SceneAudio((text) => {
+    soundCaption = text;
+    clearTimeout(captionTimer);
+    captionTimer = setTimeout(() => soundCaption = "", 2200);
+  }, (amount, ms) => music.duck(amount, ms), reduced);
+  const director: SceneDirector = createDirector({ reducedMotion: reduced, audio });
   let world: WorldModel | null = null;
   let walk: Walk = { walkable: () => true, groundAt: () => 0 };
   let art: Record<string, string> = {};
@@ -100,7 +110,7 @@
 
   function apply(d: TileMapView | null) {
     if (!d || !Array.isArray(d.rows)) return;
-    const key = `${d.stamp ?? ""}|${d.name}|${d.size}|${d.rows.join("")}|${JSON.stringify(d.tokens ?? {})}|${d.time ?? ""}|${d.weather ?? ""}`;
+    const key = `${d.stamp ?? ""}|${d.name}|${d.size}|${d.rows.join("")}|${JSON.stringify(d.tokens ?? {})}|${d.time ?? ""}|${d.weather ?? ""}|${d.mood ?? ""}`;
     const a = d.art ?? {};
     let artKey = "";
     for (const k in a) artKey += `${k}:${a[k].length},`;
@@ -334,8 +344,21 @@
   let last = 0;
   let pickClock = 0;
   let statClock = 0;
-  let onScreen = true;
-  let visible = typeof document === "undefined" || !document.hidden;
+  let onScreen = $state(true);
+  let visible = $state(typeof document === "undefined" || !document.hidden);
+  const soundBlocked = $derived(typeof AudioContext === "undefined" ? "Audio unavailable" :
+    music.muted || !music.volume ? "Sound muted in audio settings" : "");
+  const audible = $derived(soundOn && !soundBlocked);
+  function syncVolume() {
+    audio.setVolume(audible && data && onScreen && visible ? music.volume : 0);
+  }
+  $effect(syncVolume);
+  function toggleSound() {
+    soundOn = !soundOn;
+    store.set("sound", soundOn ? "1" : "0");
+    syncVolume();
+    if (soundOn) audio.unlock();
+  }
   let stickShown = false;
 
   function frame(now: number) {
@@ -421,6 +444,9 @@
 
   onMount(() => {
     let disposed = false;
+    const unlock = () => audio.unlock();
+    window.addEventListener("pointerdown", unlock, true);
+    window.addEventListener("keydown", unlock, true);
     const ro = new ResizeObserver(() => {
       if (stage && engine) engine.resize(stage.clientWidth, stage.clientHeight);
     });
@@ -494,6 +520,10 @@
 
     return () => {
       disposed = true;
+      window.removeEventListener("pointerdown", unlock, true);
+      window.removeEventListener("keydown", unlock, true);
+      clearTimeout(captionTimer);
+      audio.dispose();
       if (raf) cancelAnimationFrame(raf);
       raf = 0;
       ro.disconnect();
@@ -576,6 +606,8 @@
           </div>
 
           <div class="tools" data-hud>
+            <button class:on={audible} onclick={toggleSound} aria-label="Scene sound effects" aria-pressed={audible} disabled={!!soundBlocked}
+              title={soundBlocked || (soundOn ? "Mute scene effects" : "Hear the world")}>{audible ? "🔊" : "🔇"}</button>
             <button onclick={toggleFull} aria-label={full ? "Leave full screen" : "Full screen"} title={full ? "Leave full screen" : "Full screen"}>{full ? "🗗" : "⛶"}</button>
             <select class="q" value={quality} onchange={(e) => setQ((e.currentTarget as HTMLSelectElement).value as Q)} aria-label="Picture quality" title="Picture quality">
               {#each QUALITIES as [v, t]}<option value={v}>{t}</option>{/each}
@@ -588,6 +620,7 @@
         </div>
 
         <div class="bottom">
+          <div class="sound-caption" role="status" aria-atomic="true">{cc || !audible ? soundCaption : ""}</div>
           {#if cc}
             {#if spoken}
               {#key caption}
@@ -704,6 +737,8 @@
   .cross { position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: rgb(255 255 255 / 70%); box-shadow: 0 0 0 1px rgb(0 0 0 / 50%); pointer-events: none; transition: transform 0.12s; }
   .cross.hit { transform: scale(1.6); background: var(--gold); }
 
+  .bottom .sound-caption { pointer-events: none; border-radius: 999px; background: rgb(8 13 12 / 85%); color: white; font-size: 0.88rem; padding: 0.25rem 0.75rem; }
+  .sound-caption:empty { display: none; }
   .bottom { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 0.5rem; }
   .bottom > :global(*) { pointer-events: auto; }
   .prompt { display: flex; flex-direction: column; gap: 0.4rem; align-items: center; padding: 0.5rem 0.75rem; border-radius: 10px; border: 2px solid; background: rgb(12 18 14 / 80%); box-shadow: 0 4px 18px rgb(0 0 0 / 45%); max-width: 100%; }

@@ -929,3 +929,61 @@ fn live_ai_scenes() {
     }
     std::fs::write(out.join("summary.txt"), summary.join("\n")).unwrap();
 }
+
+#[test]
+fn ad_party_badges_are_public_but_unclaimed_screens_get_no_sheet() {
+    let w = world(true, true);
+    {
+        let mut s = w.st.lock().unwrap();
+        s.rules.enabled = true;
+        s.rules.ruleset = "ad".into();
+    }
+    let _ann = seated(&w, "Ann", "Aria");
+    until("AD sheet exists", || w.st.lock().unwrap().rules.ad.sheets.contains_key("Aria"));
+    {
+        let mut s = w.st.lock().unwrap();
+        let sheet = s.rules.ad.sheets.get_mut("Aria").unwrap();
+        sheet.level = 7;
+        sheet.cls = Some("scout".into());
+        sheet.attempts.insert("System only secret".into(), 1234.0);
+    }
+    let tv = w.browser("TV");
+    tv.wait("welcome");
+    let frame = tv.wait("table");
+    assert!(frame["sheet"].is_null());
+    let badge = &frame["state"]["table"]["seats"][0]["badge"];
+    assert_eq!(badge["level"], 7);
+    assert!(badge["class"].as_str().unwrap().eq_ignore_ascii_case("scout"));
+    assert!(!badge["species"].as_str().unwrap().is_empty());
+    assert_eq!(badge.as_object().unwrap().len(), 3);
+    let bob = seated(&w, "Bob", "Brom");
+    loop {
+        let m = bob.wait("table");
+        if m["sheet"]["name"] == "Brom" {
+            assert_eq!(&m["state"]["table"]["seats"][0]["badge"], badge);
+            assert!(!m.to_string().contains("System only secret"));
+            break;
+        }
+    }
+}
+
+#[test]
+fn linked_actions_are_escaped_and_only_back_another_party_member() {
+    let w = world(false, true);
+    claim_host(&*w.host, &w.st, &w.t, "Hero", true).unwrap();
+    let mut ann = seated(&w, "Ann", "Aria");
+    let mut bob = seated(&w, "Bob", "Brom");
+    ann.say(json!({ "t": "submit", "action": "> cover & move", "assist": "Brom" }));
+    bob.say(json!({ "t": "submit", "action": "> breach", "assist": "Brom" }));
+    until("both acted", || w.seat("Ann").acted && w.seat("Bob").acted);
+    assert!(w.host_acts("> watch"));
+    let round = &w.rounds()[0];
+    assert!(round.contains(r#"<action character="Aria" player="Ann" assist="Brom">&gt; cover &amp; move</action>"#), "{round}");
+    assert_eq!(round.matches("assist=").count(), 1);
+    assert!(w.seat("Ann").assist.is_none());
+    ann.say(json!({ "t": "submit", "action": "> move", "assist": "Ghost" }));
+    bob.say(json!({ "t": "submit", "pass": true, "assist": "Aria" }));
+    until("both acted again", || w.seat("Ann").acted && w.seat("Bob").acted);
+    assert!(w.host_acts("> watch"));
+    assert!(!w.rounds()[1].contains("assist="));
+}

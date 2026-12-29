@@ -1,0 +1,38 @@
+# Builds the Windows installer (.exe, NSIS) on GitHub's Windows runners, since a native Windows
+# WebView2 + NSIS bundle can't be built on macOS without a Windows SDK and NSIS toolchain.
+# Run it by hand: GitHub > Actions > "Windows build" > Run workflow. The installer appears under
+# "Artifacts" on the finished run as "Campaign Keeper (Windows)".
+name: Windows build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    name: Windows installer (.exe)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - run: npm ci
+      - run: npm run tauri build -- --bundles nsis
+      - name: Name it after the version
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          New-Item -ItemType Directory -Force -Path ../installers | Out-Null
+          $exe = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          Copy-Item $exe.FullName "../installers/Campaign Keeper Setup $version.exe"
+          Get-Item "../installers/Campaign Keeper Setup $version.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Campaign Keeper (Windows)
+          path: installers/Campaign Keeper Setup *.exe

@@ -316,7 +316,7 @@ fn entry_view(i: usize, e: &Entry) -> Value {
     };
     json!({
         "idx": i, "role": e.role, "text": text, "label": e.label, "model": e.model, "usage": e.usage,
-        "recalled": e.recalled, "rpg": e.rpg, "private": e.flag("private"), "ooc": e.flag("ooc"),
+        "recalled": e.recalled, "rpg": e.rpg, "private": e.flag("private"), "ooc": e.flag("ooc"), "canon": e.flag("canon"),
         "pictures": e.extra.get("pictures"), "music": e.extra.get("music"), "voices": e.extra.get("voices"),
         "ambience": e.extra.get("ambience"), "map_notes": e.extra.get("map_notes"),
         "saved_as": e.extra.get("saved_as"), "character": e.extra.get("character"), "player": e.extra.get("player"),
@@ -539,6 +539,11 @@ fn rpg_terms(s: S) -> R<rpg::Rules> {
 }
 
 // --- memory -----------------------------------------------------------------
+
+#[tauri::command]
+fn director_note(kind: String, more: bool) -> R<String> {
+    memory::playstyle::director_note(&kind, more)
+}
 
 #[tauri::command]
 fn memory_status(s: S) -> R<Value> {
@@ -1019,7 +1024,7 @@ pub fn run() {
             overview, list_files, read_file, write_file, rename_file,
             trash_file, search_files, store_save, new_session_log, get_entries, play_state, send_text, begin, stop_turn,
             end_chat, notebook, activity_close, export_all, pictures, maps, tilemap, tileart_fill, ledger_history, ledger_ask, ledger_apply, ledger_discard, ledger_clear, tracks, rpg_state, rpg_enable, rpg_disable, rpg_spend, rpg_terms, rpg_views,
-            memory_status, memory_list, memory_search, memory_add, memory_update, memory_delete, memory_catch_up,
+            director_note, memory_status, memory_list, memory_search, memory_add, memory_update, memory_delete, memory_catch_up,
             scribe_run, scribe_presets, scribe_apply, scribe_restore, table_open, table_close, table_state, table_decide,
             table_auto_admit, table_host_character, table_host_action, table_send_now, table_talk, table_scan,
             party_notes, party_note,

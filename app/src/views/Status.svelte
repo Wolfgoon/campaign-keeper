@@ -1,5 +1,6 @@
 <script lang="ts">
   import { call, toast } from "../lib/api";
+  import Awakening from "./Awakening.svelte";
 
   // "Bruised ribs (-2 to dodge until healed)" shows as "Bruised ribs"; the brackets are on hover.
   function split(t: string): [string, string] {
@@ -76,6 +77,49 @@
       toast(e);
     }
   }
+
+  // The Awakening Ceremony: open evolutions and offered classes are staged as a full-screen ritual.
+  let ceremonyName = $state<string | null>(null);
+  const ceremonySheet = $derived.by(() => {
+    const who = ceremonyName;
+    if (!who) return null;
+    const key = who.toLowerCase();
+    return adSheets.find((x: any) => String(x?.name ?? "").toLowerCase() === key) ?? null;
+  });
+
+  type OpenEvolution = { label: string; unique: boolean };
+  const cap = (t: unknown) => String(t ?? "").replace(/^./, (c) => c.toUpperCase());
+
+  function openEvolutions(s: any): OpenEvolution[] {
+    const out: OpenEvolution[] = [];
+    for (const [tag, opts] of Object.entries(s?.paths_open ?? {}) as [string, any[]][]) {
+      if (!Array.isArray(opts) || !opts.length) continue;
+      const unique = opts.some((o: any) => !!o?.yours_alone);
+      if (tag.startsWith("skill:")) {
+        const key = tag.slice(6);
+        out.push({ label: `Skill Evolution · ${s?.skills?.[key]?.called ?? key}`, unique });
+      } else {
+        out.push({ label: `${cap(N(s, tag))} Evolution`, unique });
+      }
+    }
+    if (Array.isArray(s?.classes_available) && s.classes_available.length) {
+      out.push({ label: "Class Awakening", unique: false });
+    }
+    return out;
+  }
+
+  // The ceremony's own commit: errors are surfaced to the Ceremony (after the toast) so it can reopen the paths.
+  async function commitAwakening(kind: string, target: string) {
+    const who = ceremonySheet?.name;
+    if (!who) return;
+    if (onSpend) return onSpend(kind, target);
+    try {
+      rules = await call("rpg_spend", { character: who, kind, name: target });
+    } catch (e) {
+      toast(e);
+      throw e;
+    }
+  }
 </script>
 
 <!-- Phones can't hover: a tap on an underlined entry shows its details. -->
@@ -103,11 +147,32 @@
       <p class="small muted">The System is on. The status window opens once the GM has settled the character.</p>
     {/if}
     {#each adSheets as s}
+      {@const openEvos = openEvolutions(s)}
       <div class="sys">
         <h3>[ {N(s, "System").toUpperCase()} ] {s.name}</h3>
         <div class="small">{s.species} ({s.species_tier}) · {s.class ? `${s.class} (${s.class_tier})` : `No ${N(s, "class").toLowerCase()}`}</div>
         <div style="margin-top:6px">{N(s, "Level")} {s.level} · {N(s, "Experience")} {s.xp} / {s.xp_next}</div>
         <div class="bar xp"><i style:width="{s.xp_percent}%"></i></div>
+
+        {#if openEvos.length}
+          <div class="awaken">
+            <button
+              type="button"
+              class="awaken-enter"
+              class:unique={openEvos.some((e) => e.unique)}
+              disabled={!canSpend}
+              aria-label="Awakening available — enter the Awakening Ceremony for {s.name}"
+              onclick={() => (ceremonyName = s.name)}
+            >
+              <span class="awaken-sheen" aria-hidden="true"></span>
+              <span class="awaken-kicker"><i class="awaken-dot" aria-hidden="true"></i> System Conduit{openEvos.some((e) => e.unique) ? " · Unique Resonance" : ""}</span>
+              <span class="awaken-title"><span class="awaken-star" aria-hidden="true">✦</span> Awakening Available</span>
+              <span class="awaken-sum">{openEvos.map((e) => e.label).join(" · ")}</span>
+              <span class="awaken-cta">Enter Ceremony <span class="awaken-arrow" aria-hidden="true">→</span></span>
+            </button>
+            {#if !canSpend}<div class="awaken-lock">Read-only — only {s.name}'s player can make this choice.</div>{/if}
+          </div>
+        {/if}
 
         <div class="sect">
           <table><tbody>
@@ -129,22 +194,6 @@
           {/each}
           {#if s.pain > 0}<div class="small why">Overuse pain {s.pain.toFixed(1)}</div>{/if}
         </div>
-
-        {#each Object.entries(s.paths_open ?? {}) as [tag, opts]}
-          {@const who = tag.startsWith("skill:") ? tag.slice(6) : N(s, tag)}
-          <div class="sect"><b>{who} can rise a tier</b>
-            {#each opts as any[] as o}
-              <div><button disabled={!canSpend} onclick={() => spend(s.name, "path", `${tag}|${o.pick}`)}>{o.pick}. {o.name}{o.yours_alone ? " *" : ""}</button><div class="why">{o.about}</div></div>
-            {/each}
-            <div class="small muted">* yours alone</div>
-          </div>
-        {/each}
-
-        {#if s.classes_available?.length}
-          <div class="sect"><b>{N(s, "classes")} offered</b>
-            {#each s.classes_available as c}<div><button disabled={!canSpend} onclick={() => spend(s.name, "class", c.key)}>{c.name}</button><div class="why">{c.about}</div></div>{/each}
-          </div>
-        {/if}
 
         <div class="sect">
           <b>{N(s, "skills")}</b>
@@ -188,6 +237,16 @@
       <button class="ghost small" onclick={async () => { await call("rpg_disable"); rules = await call("rpg_state"); }}>Turn off the rules</button>
     {/if}
   </div>
+
+  {#if ceremonySheet}
+    <Awakening
+      sheet={ceremonySheet}
+      labels={named}
+      canSpend={canSpend}
+      onCommit={commitAwakening}
+      onClose={() => (ceremonyName = null)}
+    />
+  {/if}
 {:else}
   <div class="col status">
     {#if !readOnly && rules?.terms_pending}
@@ -280,3 +339,229 @@
     {/if}
   </div>
 {/if}
+
+<style>
+  /* The Awakening launch banner: a dark holo-screen that glows in both themes. */
+  .awaken {
+    position: relative;
+    margin-top: 10px;
+  }
+
+  .awaken-enter {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+    width: 100%;
+    margin: 0;
+    padding: 12px 14px;
+    border-radius: 11px;
+    border: 1px solid rgb(111 228 255 / 55%);
+    background:
+      radial-gradient(120% 140% at 0% 0%, rgb(84 214 255 / 24%), transparent 52%),
+      radial-gradient(120% 140% at 100% 100%, rgb(255 188 70 / 18%), transparent 56%),
+      linear-gradient(140deg, #071a2d 0%, #0a1f38 48%, #1b1330 100%);
+    color: #eaf8ff;
+    font-family: var(--ui);
+    font-size: 0.8rem;
+    line-height: 1.35;
+    text-align: left;
+    cursor: pointer;
+    overflow: hidden;
+    box-shadow: 0 0 0 1px rgb(140 230 255 / 10%) inset, 0 10px 28px rgb(0 0 0 / 38%), 0 0 26px rgb(84 214 255 / 24%);
+    transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.25s ease, border-color 0.2s ease;
+    animation: awaken-glow 3.4s ease-in-out infinite alternate;
+  }
+
+  .awaken-enter:hover:not(:disabled) {
+    transform: translateY(-2px);
+    border-color: #ffcb5c;
+    box-shadow: 0 0 0 1px rgb(255 224 150 / 22%) inset, 0 14px 34px rgb(0 0 0 / 45%), 0 0 34px rgb(255 188 70 / 38%);
+  }
+
+  .awaken-enter:active:not(:disabled) {
+    transform: translateY(0) scale(0.992);
+  }
+
+  .awaken-enter:disabled {
+    opacity: 0.55;
+    filter: saturate(0.5);
+    animation: none;
+  }
+
+  /* A unique path is on offer: the banner leans gold. */
+  .awaken-enter.unique {
+    border-color: rgb(255 203 92 / 62%);
+    background:
+      radial-gradient(120% 140% at 0% 0%, rgb(84 214 255 / 18%), transparent 52%),
+      radial-gradient(120% 140% at 100% 100%, rgb(255 188 70 / 30%), transparent 58%),
+      linear-gradient(140deg, #0a1a2d 0%, #171a33 48%, #2a1a1e 100%);
+    animation-name: awaken-glow-gold;
+  }
+
+  .awaken-enter.unique:hover:not(:disabled) {
+    border-color: #ffe6a6;
+    box-shadow: 0 0 0 1px rgb(255 224 150 / 24%) inset, 0 14px 34px rgb(0 0 0 / 45%), 0 0 38px rgb(255 188 70 / 48%);
+  }
+
+  .awaken-enter.unique .awaken-kicker {
+    color: #ffd98a;
+  }
+
+  .awaken-enter.unique .awaken-dot {
+    background: #ffcb5c;
+    box-shadow: 0 0 8px #ffcb5c;
+  }
+
+  .awaken-sheen {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background: linear-gradient(112deg, transparent 34%, rgb(160 235 255 / 20%) 48%, rgb(255 220 150 / 18%) 54%, transparent 66%);
+    transform: translateX(-130%);
+    animation: awaken-sheen 4.2s ease-in-out infinite;
+  }
+
+  .awaken-kicker,
+  .awaken-title,
+  .awaken-sum,
+  .awaken-cta {
+    position: relative;
+    z-index: 1;
+  }
+
+  .awaken-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font: 700 0.56rem/1.3 var(--mono);
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: #7fe6ff;
+  }
+
+  .awaken-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #7fe6ff;
+    box-shadow: 0 0 8px #7fe6ff;
+    animation: awaken-blink 1.8s ease-in-out infinite;
+  }
+
+  .awaken-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font: 600 1.02rem/1.15 var(--story);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #fff3d6;
+    text-shadow: 0 0 18px rgb(255 196 90 / 55%);
+  }
+
+  .awaken-star {
+    color: #ffcb5c;
+    text-shadow: 0 0 12px rgb(255 200 90 / 85%);
+    animation: awaken-star 2.2s ease-in-out infinite alternate;
+  }
+
+  .awaken-sum {
+    font: 500 0.62rem/1.4 var(--mono);
+    letter-spacing: 0.05em;
+    color: #9cc4da;
+  }
+
+  .awaken-cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, #62dcff 0%, #a6efff 42%, #ffcb5c 100%);
+    color: #031420;
+    font: 800 0.66rem/1.2 var(--mono);
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    box-shadow: 0 4px 16px rgb(84 214 255 / 32%);
+  }
+
+  .awaken-arrow {
+    transition: transform 0.2s ease;
+  }
+
+  .awaken-enter:hover:not(:disabled) .awaken-arrow {
+    transform: translateX(3px);
+  }
+
+  .awaken-lock {
+    margin-top: 5px;
+    font: 0.62rem/1.4 var(--mono);
+    color: var(--ink-2);
+  }
+
+  @keyframes awaken-glow {
+    from {
+      box-shadow: 0 0 0 1px rgb(140 230 255 / 10%) inset, 0 10px 28px rgb(0 0 0 / 38%), 0 0 14px rgb(84 214 255 / 18%);
+    }
+    to {
+      box-shadow: 0 0 0 1px rgb(255 220 150 / 20%) inset, 0 10px 28px rgb(0 0 0 / 38%), 0 0 30px rgb(255 188 70 / 30%);
+    }
+  }
+
+  @keyframes awaken-glow-gold {
+    from {
+      box-shadow: 0 0 0 1px rgb(255 224 150 / 12%) inset, 0 10px 28px rgb(0 0 0 / 38%), 0 0 16px rgb(255 188 70 / 24%);
+    }
+    to {
+      box-shadow: 0 0 0 1px rgb(255 224 150 / 24%) inset, 0 10px 28px rgb(0 0 0 / 38%), 0 0 34px rgb(255 188 70 / 42%);
+    }
+  }
+
+  @keyframes awaken-sheen {
+    0% {
+      transform: translateX(-130%);
+    }
+    55%,
+    100% {
+      transform: translateX(130%);
+    }
+  }
+
+  @keyframes awaken-blink {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.35;
+    }
+  }
+
+  @keyframes awaken-star {
+    from {
+      filter: brightness(0.85);
+    }
+    to {
+      filter: brightness(1.25);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .awaken-enter,
+    .awaken-dot,
+    .awaken-star,
+    .awaken-sheen {
+      animation: none !important;
+      transition: none !important;
+    }
+
+    .awaken-sheen {
+      display: none;
+    }
+  }
+</style>

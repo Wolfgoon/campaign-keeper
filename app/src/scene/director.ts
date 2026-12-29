@@ -23,6 +23,7 @@
 // a city, low and looking up at towers, from above into a room.
 //
 // Pure logic: it reads token positions from the engine and writes a CameraPose; no DOM.
+import { actSound, effectSound, type SceneAudio } from "./audio";
 import { actFx, caption, familyOf } from "./lexicon";
 import type { Act, ActFamily, CameraPose, Director, FxKind, SceneEngine, WorldModel } from "./types";
 import { blocksCamera } from "./world";
@@ -30,6 +31,7 @@ import { blocksCamera } from "./world";
 export interface DirectorOptions {
   /** Cut instead of flying: no establishing glide, no blends or push-ins. */
   reducedMotion?: boolean;
+  audio?: Pick<SceneAudio, "play" | "setAmbience">;
 }
 
 export interface UpdateOptions {
@@ -788,13 +790,25 @@ export function createDirector(opts: DirectorOptions = {}): SceneDirector {
   };
 
   /** Fire a shot's effects (and its impact shake) that are due. */
-  function fire(s: Shot, tt: number, eng: SceneEngine) {
+  function fire(s: Shot, tt: number, eng: SceneEngine, pose: CameraPose) {
+    if (s.act && !s.fired && tt >= (s.beat ?? 0)) {
+      s.fired = true;
+      eng.animate(s.act);
+      const family = familyOf(s.act.verb);
+      const implied = actFx(family, s.act.verb);
+      // A spell or explosion with the same sound lands just once, at the effect's position.
+      if (opts.audio && (!implied || effectSound[implied] !== actSound[family])) {
+        const actor = tokenAt(s.act.who, eng);
+        if (actor) opts.audio.play(actSound[family], actor, pose);
+      }
+    }
     for (const f of s.fx ?? []) {
       if (f.done || tt < f.time) continue;
       f.done = true;
       const p = f.at(eng);
       if (!p) continue;
       eng.effect(f.kind, p.x, p.y, p.z);
+      opts.audio?.play(effectSound[f.kind], p, pose);
       if (BIG_FX.has(f.kind)) shake = Math.max(shake, 0.35 + (mood()?.shake ?? 0.3) * 0.65);
     }
     if (s.hit !== undefined && !s.hitDone && tt >= s.hit) {
@@ -809,6 +823,7 @@ export function createDirector(opts: DirectorOptions = {}): SceneDirector {
       const first = !world;
       const newArea = !prev || prev.name !== next.name || first;
       world = next;
+      opts.audio?.setAmbience(next.weather, next.mood.id);
       const fx = fresh ? (next.fx ?? []).filter((f) => f && Number.isFinite(f.x) && Number.isFinite(f.z)) : [];
       const names = new Set(next.tokens.map((k) => k.name));
       const good = (acts ?? []).filter((a) => a && names.has(a.who) && (!a.at || names.has(a.at)));
@@ -892,7 +907,10 @@ export function createDirector(opts: DirectorOptions = {}): SceneDirector {
       idle = idleFor;
       clock += dt;
       if (loose.length) {
-        for (const f of loose) engine.effect(f.kind, f.x, f.y, f.z);
+        for (const f of loose) {
+          engine.effect(f.kind, f.x, f.y, f.z);
+          opts.audio?.play(effectSound[f.kind], f, pose);
+        }
         loose = [];
       }
       if (!cur && !queue.length && waiting.length && waitAuto && idle >= IDLE_AUTOPLAY) api.watch();
@@ -918,11 +936,7 @@ export function createDirector(opts: DirectorOptions = {}): SceneDirector {
       while (t >= s.dur) {
         const over = t - s.dur;
         // Whatever this shot still owed goes off now (a long frame must not swallow an explosion).
-        fire(s, Infinity, engine);
-        if (s.act && !s.fired) {
-          s.fired = true;
-          engine.animate(s.act);
-        }
+        fire(s, Infinity, engine, pose);
         if (s.kind === "home" || s.kind === "look" || s.kind === "establish") {
           // Land exactly on the final framing before moving on.
           const f = s.frame(1, engine);
@@ -946,11 +960,7 @@ export function createDirector(opts: DirectorOptions = {}): SceneDirector {
       const dip = s.dip ?? 0;
       const tt = Math.max(0, t - dip);
       const u = clamp(tt / (s.dur - dip), 0, 1);
-      if (s.act && !s.fired && tt >= (s.beat ?? 0)) {
-        s.fired = true;
-        engine.animate(s.act);
-      }
-      fire(s, tt, engine);
+      fire(s, tt, engine, pose);
       if (dip && t < dip / 2) {
         // Dip: hold the old picture while it goes dark.
         Object.assign(pose, s.from);

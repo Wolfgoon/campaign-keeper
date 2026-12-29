@@ -47,6 +47,12 @@
   const seats = $derived(table?.table?.seats ?? []);
   const asking = $derived(seats.filter((s: any) => !s.admitted));
   const seated = $derived(seats.filter((s: any) => s.admitted));
+  const party = $derived([
+    ...(table?.host_character && !table.host_is_gm ? [{ name: table.host, character: table.host_character, badge: table.host_badge, connected: true, acted: table.table.host_action }] : []),
+    ...seated.filter((s: any) => s.character),
+  ]);
+  const online = $derived(party.filter((s) => s.connected));
+  const ready = $derived(online.filter((s) => s.acted).length);
 </script>
 
 {#if !table}
@@ -89,6 +95,7 @@
         <div class="mono" style="overflow-wrap:anywhere">{link}</div>
         <div class="row" style="margin-top:6px">
           <button class="small" onclick={() => copy(link)}>Copy the link</button>
+          <button class="small tv-link" onclick={() => copy(`${link}/?tv=1`)}>📺 Copy Living Room TV link</button>
           <button class="small" onclick={() => copy(`Join my Campaign Keeper game: open ${link} and enter the code ${table.code}`)}>Copy an invitation</button>
         </div>
         <div class="small muted" style="margin-top:4px">Works for anyone on your Wi-Fi. Friends elsewhere need a VPN such as Tailscale, and your address on it instead.</div>
@@ -117,13 +124,33 @@
         </div>
       {/each}
     {/if}
+    {#if party.length}
+      <section class="roster" aria-label="Party readiness">
+        <div class="row">
+          <strong class="grow">Round {(table.table?.round ?? 0) + 1}</strong>
+          <span>{ready} / {online.length} ready</span>
+        </div>
+        <progress aria-label="Players ready" value={ready} max={online.length || 1}></progress>
+        {#each party as member}
+          <div class="unit" class:offline={!member.connected} class:ready={member.connected && member.acted}>
+            <div>
+              <b>{member.character}</b> · {member.name}
+              {#if member.badge}
+                <div class="rank">Lv {member.badge.level} {member.badge.class ?? ""} {member.badge.species ?? ""}</div>
+              {/if}
+            </div>
+            <span>{!member.connected ? "Offline" : member.acted ? "Ready" : "Acting"}</span>
+          </div>
+        {/each}
+      </section>
+    {/if}
     <h3>At the table</h3>
     {#if !seated.length}<p class="small muted">Nobody yet.</p>{/if}
     {#each seated as s}
       <div class="row small">
         <span>{s.connected ? "●" : "○"}</span>
-        <span class="grow">{s.name}{s.character ? ` as ${s.character}` : " · choosing…"}</span>
-        <span>{s.acted ? "✔ acted" : s.character ? "deciding" : ""}</span>
+        <span class="grow">{s.name}{s.character ? ` as ${s.character}` : " · watching / choosing"}</span>
+
         <button class="ghost danger" aria-label="Remove {s.name}" onclick={() => call("table_decide", { id: s.id, admit: false, block: false })}>✖</button>
         <button class="ghost danger small" title="Remove, and refuse their address until the table closes" onclick={() => { if (confirm(`Block ${s.name} until the table closes?`)) call("table_decide", { id: s.id, admit: false, block: true }); }}>Block</button>
       </div>
@@ -138,3 +165,21 @@
     <button class="ghost danger" onclick={close}>Close the table</button>
   </div>
 {/if}
+
+<style>
+  .tv-link { border-color: var(--sys); color: var(--sys); }
+  .roster { padding: .75rem; background: linear-gradient(120deg, var(--bg), var(--panel)); border: 1px solid var(--line); border-top: 2px solid var(--sys); }
+  .roster .row, .unit span { font: 600 .75rem var(--mono); text-transform: uppercase; letter-spacing: .06em; color: var(--sys); }
+  progress { width: 100%; height: .45rem; accent-color: var(--accent); }
+  .unit { display: flex; gap: .5rem; align-items: center; justify-content: space-between; padding: .55rem 0; font-size: .85rem; overflow-wrap: anywhere; }
+  .unit + .unit { border-top: 1px solid var(--line); }
+  .rank { color: var(--gold); font: .8rem var(--mono); margin-top: .2rem; }
+  .unit span { white-space: nowrap; }
+  .unit span::before { content: ""; display: inline-block; width: .5em; height: .5em; margin-right: .5em; background: currentColor; box-shadow: 0 0 .6em currentColor; border-radius: 50%; }
+  .ready span { color: var(--accent); }
+  .offline span { color: var(--ink-2); }
+  @media (prefers-reduced-motion: no-preference) {
+    .unit:not(.offline, .ready) span::before { animation: waiting 1.8s ease-in-out infinite; }
+    @keyframes waiting { 50% { opacity: .4; } }
+  }
+</style>
