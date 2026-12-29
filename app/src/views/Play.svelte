@@ -204,7 +204,7 @@
         {#if start > 0}<button class="ghost" onclick={older}>⬆ Show older</button>{/if}
         {#if !entries.length && !busy}
           <div class="card col" style="margin-top:8vh">
-            <h2>{cfg.engine === "antigravity" ? "Antigravity" : cfg.engine === "other" ? (cfg.other_model || "Your chosen model") : "Claude"} runs the game as your Game Master</h2>
+            <h2>{cfg.engine === "antigravity" ? "Antigravity" : cfg.engine === "other" ? (cfg.other_model || "Your chosen model") : cfg.engine === "opencode" ? (cfg.opencode_model || "OpenCode") : "Claude"} runs the game as your Game Master</h2>
             <p class="muted">It follows the campaign's instructions and everything in its files, and it remembers.</p>
             {#if hasSave}<button class="primary" onclick={() => begin("save")}>▶ Resume from the latest save</button>{/if}
             <button class:primary={!hasSave} onclick={() => begin("new")}>✨ Start a new game</button>

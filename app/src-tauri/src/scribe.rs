@@ -196,6 +196,7 @@ fn user_prompt(entries: &[Entry], request: &str, include_chat: bool) -> String {
 
 pub fn run(cfg: &Config, dir: &Path, entries: &[Entry], request: &str, include_chat: bool) -> Result<Outcome, String> {
     let prompt = user_prompt(entries, request, include_chat);
+    let cfg = &*crate::engine::resolve(cfg);
     match cfg.engine.as_str() {
         "api" => run_api(cfg, dir, &prompt),
         "other" => run_other(cfg, dir, &prompt),

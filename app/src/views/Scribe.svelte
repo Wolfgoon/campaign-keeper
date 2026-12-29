@@ -23,6 +23,11 @@
         ? { name: "your Anthropic key", ready: true, note: "" }
         : { name: "your Anthropic key", ready: false, note: "Add your API key in Settings, or pick another service there." };
     }
+    if (cfg.engine === "opencode") {
+      return cfg.opencode_key?.trim()
+        ? { name: cfg.opencode_model || "OpenCode", ready: true, note: "" }
+        : { name: "OpenCode", ready: false, note: "Add your OpenCode API key in Settings." };
+    }
     if (cfg.engine === "other") {
       const model = String(cfg.other_model ?? "").trim();
       return model
