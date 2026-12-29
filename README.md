@@ -6,7 +6,7 @@ A desktop app for playing tabletop-style campaigns with an AI Game Master: Claud
 
 | Your computer | Download |
 |---|---|
-| Windows 10 or 11 (64-bit) | [Campaign Keeper Setup 3.2.0.exe](https://github.com/Wolfgoon/campaign-keeper/raw/main/installers/Campaign%20Keeper%20Setup%203.2.0.exe) (version 3.2.0) |
+| Windows 10 or 11 (64-bit) | [Campaign Keeper Setup 3.2.1.exe](https://github.com/Wolfgoon/campaign-keeper/raw/main/installers/Campaign%20Keeper%20Setup%203.2.1.exe) (version 3.2.1) |
 | Android phone or tablet (Android 7+) | [Campaign Keeper 3.2.0 (Android).apk](https://github.com/Wolfgoon/campaign-keeper/raw/main/installers/Campaign%20Keeper%203.2.0%20%28Android%29.apk) (version 3.2.0) |
 | iPhone, iPad, or anything else with a web browser | Nothing to download for joining a friend's game: see **Joining without the app** below |
 | Mac (Apple Silicon or Intel, macOS 11+) | [Campaign Keeper 3.2.1.dmg](https://github.com/Wolfgoon/campaign-keeper/raw/main/installers/Campaign%20Keeper%203.2.1.dmg) (version 3.2.1) |
