@@ -47,10 +47,12 @@ export function toast(s: unknown) {
 
 export const MODELS = [
   { id: "claude-opus-5-6", name: "Claude Opus 5.6", note: "Recommended: newest flagship storytelling, reasoning and continuity. $4 / $20 per million tokens in / out." },
+  { id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", note: "Newest fast, balanced Claude model. $2 / $10 per million tokens in / out." },
+  { id: "claude-fable-5-2", name: "Claude Fable 5.2", note: "Anthropic's newest top-tier creative model. $10 / $50 per million tokens in / out." },
   { id: "claude-opus-5-5", name: "Claude Opus 5.5", note: "Strong storytelling and continuity. $4 / $20 per million tokens in / out." },
   { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", note: "Faster and cheaper. $2 / $10 per million tokens in / out." },
   { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", note: "Fastest and cheapest, lighter on continuity. $0.10 / $0.50 per million tokens." },
-  { id: "claude-fable-5-1", name: "Claude Fable 5.1", note: "Anthropic's most capable model. $10 / $50 per million tokens in / out." },
+  { id: "claude-fable-5-1", name: "Claude Fable 5.1", note: "Previous-gen Fable model. $10 / $50 per million tokens in / out." },
 ];
 
 export const AGY_MODELS = [

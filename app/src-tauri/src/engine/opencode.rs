@@ -22,10 +22,6 @@ pub const ZEN: &str = "https://opencode.ai/inference";
 pub const GO: &str = "https://opencode.ai/inference/go";
 pub const DEFAULT_MODEL: &str = "deepseek-v4.1-flash";
 
-const NO_TOOLS: &str = "IMPORTANT: You are acting solely as the Game Master text engine inside Campaign Keeper. \
-Follow the <system> instructions and reply with your response text ONLY. \
-Do NOT call any tools, run commands, read or write files, or search the web.";
-
 /// Locate the `opencode` CLI binary on this computer.
 pub fn find(cfg: &Config) -> Option<PathBuf> {
     if let Ok(p) = std::env::var("CK_OPENCODE") {
@@ -146,10 +142,30 @@ pub fn cli_model_id(plan: &str, model: &str) -> String {
     }
 }
 
-fn workdir(sub: &str) -> Result<PathBuf, String> {
-    let d = crate::config::local_dir().join("opencode").join(sub);
+const OPENCODE_AGENT: &str = "campaign-keeper";
+
+/// Write an isolated `opencode.json` with a primary `campaign-keeper` agent whose permissions deny
+/// every tool (`*/*`), so the AI GM can never execute commands or touch files on disk.
+fn prepare_agent_dir(sub: &str, system: &str) -> Result<PathBuf, String> {
+    let key = session_id(system);
+    let d = crate::config::local_dir().join("opencode").join(sub).join(key);
     std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    let cfg = serde_json::json!({
+        "agents": {
+            OPENCODE_AGENT: {
+                "description": "The Game Master in Campaign Keeper",
+                "mode": "primary",
+                "system": system,
+                "permissions": [{ "action": "*", "resource": "*", "effect": "deny" }]
+            }
+        }
+    });
+    crate::util::atomic_write(&d.join("opencode.json"), serde_json::to_string_pretty(&cfg).unwrap_or_default().as_bytes())?;
     Ok(d)
+}
+
+fn valid_session_id(id: &str) -> bool {
+    id.starts_with("ses_") && !id.contains(['/', '\\', '.', '\n', '\r'])
 }
 
 fn friendly_cli(text: &str) -> String {
@@ -207,12 +223,18 @@ fn apply_cli_event(line: &str, reply: &mut Reply, on_delta: &mut dyn FnMut(&str)
 /// Stream a GM turn through the signed-in `opencode` CLI (no API key needed).
 pub fn stream(cfg: &Config, req: &Request, on_delta: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<Reply, String> {
     let exe = find(cfg).ok_or("OpenCode wasn't found. Click 'Set up OpenCode for me' in Settings or paste an API key.")?;
-    let dir = workdir("gm")?;
+    let sys = req.system.join("\n\n");
+    let dir = prepare_agent_dir("gm", &sys)?;
     let model = cli_model_id(&cfg.opencode_plan, &cfg.opencode_model);
-    let resume = req.session.as_deref().and_then(|s| s.strip_prefix("oc:"));
+    // Only resume a session that started on this machine for this exact system prompt.
+    let resume = req
+        .session
+        .as_deref()
+        .and_then(|s| s.strip_prefix("oc:"))
+        .filter(|id| valid_session_id(id) && dir.join(id).is_file());
 
     let mut cmd = command(&exe);
-    cmd.args(["run", "--format", "json", "--archived", "--model", &model]);
+    cmd.args(["run", "--format", "json", "--archived", "--agent", OPENCODE_AGENT, "--model", &model]);
     if let Some(id) = resume {
         cmd.args(["--session", id]);
     }
@@ -221,9 +243,7 @@ pub fn stream(cfg: &Config, req: &Request, on_delta: &mut dyn FnMut(&str), cance
     let prompt = if resume.is_some() {
         req.messages.last().map(|(_, t)| t.clone()).unwrap_or_default()
     } else {
-        let sys = req.system.join("\n\n");
-        let conv = req.messages.iter().map(|(r, t)| format!("<{r}>\n{t}\n</{r}>")).collect::<Vec<_>>().join("\n\n");
-        format!("{NO_TOOLS}\n\n<system>\n{sys}\n</system>\n\n{conv}")
+        req.messages.iter().map(|(r, t)| format!("<{r}>\n{t}\n</{r}>")).collect::<Vec<_>>().join("\n\n")
     };
 
     let mut child = cmd
@@ -290,18 +310,23 @@ pub fn stream(cfg: &Config, req: &Request, on_delta: &mut dyn FnMut(&str), cance
         let e = err_text.lock().map(|s| s.clone()).unwrap_or_default();
         return Err(friendly_cli(if e.trim().is_empty() { "OpenCode exited with an error" } else { &e }));
     }
+    if let Some(id) = reply.session.as_deref().and_then(|s| s.strip_prefix("oc:")) {
+        if valid_session_id(id) {
+            let _ = std::fs::write(dir.join(id), b"");
+        }
+    }
     Ok(reply)
 }
 
 /// One-shot helper call (keeper, condenser, referee, tilemap) through `opencode run`.
 pub fn once(cfg: &Config, model: &str, system: &str, user: &str) -> Result<String, String> {
     let exe = find(cfg).ok_or("OpenCode wasn't found.")?;
-    let dir = workdir("helper")?;
+    let dir = prepare_agent_dir("helper", system)?;
     let full_model = cli_model_id(&cfg.opencode_plan, if model.trim().is_empty() { &cfg.opencode_model } else { model });
     let mut cmd = command(&exe);
-    cmd.args(["run", "--format", "json", "--archived", "--model", &full_model]);
+    cmd.args(["run", "--format", "json", "--archived", "--agent", OPENCODE_AGENT, "--model", &full_model]);
     no_window(&mut cmd);
-    let prompt = format!("{NO_TOOLS}\n\n<system>\n{system}\n</system>\n\n{user}");
+    let prompt = user.to_string();
     let mut child = cmd
         .current_dir(&dir)
         .stdin(Stdio::piped())
